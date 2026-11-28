@@ -112,8 +112,8 @@ ARG CODEX_APP_REVISION=2
 RUN curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.5/install.sh | bash \
     && test -n "$CODEX_APP_REVISION" \
     && . "$NVM_DIR/nvm.sh" \
-    && nvm install 24 \
-    && nvm alias default 24 \
+    && nvm install 26 \
+    && nvm alias default 26 \
     && nvm use default \
     && npm config set @edkief:registry https://npm.kieffer.me/ \
     && npm install -g \
