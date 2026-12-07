@@ -87,6 +87,31 @@ RUN curl -fsSL -o /tmp/herdr-core.tar.gz \
     && ln -sf herdr-core /usr/local/bin/hc \
     && rm /tmp/herdr-core.tar.gz
 
+# Ovis, the editor's only, behind OVIS_ENABLE: a browser/PWA frontend on the
+# herdr server (bootstrap/ovis.sh). The release's compiled server (no Bun), its
+# built client in dist/ beside it (where `ovis-server serve` looks), and the
+# Rust PTY host (OVIS_PTY_SIDECAR_BIN; without it terminals are mirrored).
+# Checksums are the release's ovis-server.SHA256SUMS. Pinned: bump all four
+# together. Root-owned, so Ovis's in-app updater cannot replace it.
+ARG OVIS_VERSION=0.5.15
+ARG OVIS_SERVER_SHA256=170ce37c04ed68e273ef3364c4c1b2e37eb942f46b3966b26c0b0af5b5785d5f
+ARG OVIS_DIST_SHA256=051fd8d41595570e31086fe5c81316613ae98825881f2f034fd5942b9b19bf57
+ARG OVIS_PTY_SHA256=8b3e38a6ef522d6146d363a88fb5c2ea92a1f4c9ad9ce4dfe37813192583f7f5
+RUN base="https://github.com/devswha/ovis/releases/download/v${OVIS_VERSION}" \
+    && mkdir -p /opt/ovis/dist \
+    && curl -fsSL -o /opt/ovis/ovis-server "${base}/ovis-server-linux-x64" \
+    && curl -fsSL -o /tmp/ovis-dist.tar.gz "${base}/ovis-dist.tar.gz" \
+    && curl -fsSL -o /opt/ovis/ovis-pty-sidecar "${base}/ovis-pty-sidecar-linux-x64" \
+    && printf '%s  %s\n' \
+        "${OVIS_SERVER_SHA256}" /opt/ovis/ovis-server \
+        "${OVIS_DIST_SHA256}" /tmp/ovis-dist.tar.gz \
+        "${OVIS_PTY_SHA256}" /opt/ovis/ovis-pty-sidecar \
+        | sha256sum -c - \
+    && tar -xzf /tmp/ovis-dist.tar.gz --no-same-owner -C /opt/ovis/dist \
+    && test -f /opt/ovis/dist/index.html \
+    && chmod 755 /opt/ovis/ovis-server /opt/ovis/ovis-pty-sidecar \
+    && rm /tmp/ovis-dist.tar.gz
+
 RUN echo "ubuntu ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers
 
 USER ubuntu
