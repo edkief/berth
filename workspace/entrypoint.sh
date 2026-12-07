@@ -95,6 +95,26 @@ if [ "$WORKSPACE_MODE" = "editor" ]; then
             ;;
     esac
 fi
+# Ovis, a browser/PWA frontend on the herdr server: editor mode only, and only
+# with herdr (its runtime) and a token. Behind a proxy an Ovis without a token
+# lets in everyone the proxy does, so a missing token file (the Secret is
+# optional) leaves it off with a warning, as for SSH. OVIS_SERVER is
+# supervisord's autostart for [program:ovis].
+export OVIS_TOKEN_FILE="${OVIS_TOKEN_FILE:-/run/secrets/ovis-token/token}"
+export OVIS_SERVER=false
+if [ "$WORKSPACE_MODE" = "editor" ]; then
+    case "${OVIS_ENABLE:-}" in
+        1|true|yes|on)
+            if [ "$HERDR_SERVER" != "true" ]; then
+                echo "[entrypoint] WARN: OVIS_ENABLE is set but HERDR_ENABLE is not; Ovis stays off" >&2
+            elif [ ! -s "$OVIS_TOKEN_FILE" ]; then
+                echo "[entrypoint] WARN: OVIS_ENABLE is set but $OVIS_TOKEN_FILE is missing or empty; Ovis stays off" >&2
+            else
+                export OVIS_SERVER=true
+            fi
+            ;;
+    esac
+fi
 
 fail() {
     echo "$1" > "$STATE_DIR/error"
