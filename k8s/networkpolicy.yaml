@@ -40,6 +40,9 @@ spec:
 # each is the only gate, and reaching a port directly from inside the cluster
 # (a workspace's agent, say) would skip it. So:
 #   7686 code-server  <- the ingress controller only (k3s's bundled Traefik)
+#   7317 Ovis         <- the ingress controller only (its own host, with a
+#                        token the ingress injects: from anywhere else it
+#                        would answer 401, but nothing else needs to reach it)
 #   7681 herdr ttyd   <- the dashboard only, which proxies /editor-tty/
 #   7682 agent        <- nobody: kubelet probes come from the node, which this
 #                        cluster's CNI admits, as for the workspace policy above
@@ -66,6 +69,8 @@ spec:
       ports:
         - protocol: TCP
           port: 7686
+        - protocol: TCP
+          port: 7317
     - from:
         - podSelector:
             matchLabels:

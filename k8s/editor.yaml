@@ -12,8 +12,11 @@
 # The dashboard links to it (EDITOR_URL) with a status dot read from
 # `app=berth-editor` pods, and proxies one thing through this Service: the
 # herdr terminal (ttyd on 7681, under TTY_BASE_PATH) at /terminal/editor/.
-# k8s/networkpolicy.yaml admits 7681 only from the dashboard and 7686 only
-# from the ingress controller; apply it before this.
+# Ovis (OVIS_ENABLE, a browser/PWA frontend on the herdr server) has no
+# base-path option, so it is not a dashboard route but a host of its own,
+# ovis.kieffer.me, below.
+# k8s/networkpolicy.yaml admits 7681 only from the dashboard and 7686 and 7317
+# only from the ingress controller; apply it before this.
 #
 # Labelled app=berth-editor, never berth-workspace: workspace listings,
 # MAX_WORKSPACES, metrics and the PVC pruner all select on that label, and the
@@ -95,6 +98,9 @@ spec:
             # /terminal/editor/ reaches it through the Service.
             - containerPort: 7681
               name: tty
+            # Ovis, only with OVIS_ENABLE, HERDR_ENABLE and the token Secret.
+            - containerPort: 7317
+              name: ovis
           env:
             - name: WORKSPACE_MODE
               value: "editor"
@@ -120,6 +126,11 @@ spec:
             # dashboard's route to it (EDITOR_TTY_BASE in dashboard/lib/editor.js).
             - name: TTY_BASE_PATH
               value: "/editor-tty"
+            # Ovis on the herdr server, served at ovis.kieffer.me. Needs
+            # HERDR_ENABLE and the berth-ovis-token Secret (optional below:
+            # without it the entrypoint warns and Ovis stays off).
+            - name: OVIS_ENABLE
+              value: "1"
             # Matches the dashboard's; with anything but `any`, swap the
             # envFrom below to claude-config-s3-ro as the dashboard does.
             - name: CONFIG_PUSH_POLICY
@@ -162,6 +173,11 @@ spec:
             - name: github-ssh
               mountPath: /run/secrets/github-ssh
               readOnly: true
+            # OVIS_TOKEN for Ovis, read by bootstrap/ovis.sh only (never the
+            # pod env, which every herdr pane inherits).
+            - name: ovis-token
+              mountPath: /run/secrets/ovis-token
+              readOnly: true
           # Unlike a workspace's, this readiness gates real Service traffic:
           # in editor mode it means bootstrap done and code-server answering,
           # and nothing about Claude. A cold boot pulls the image and
@@ -190,6 +206,13 @@ spec:
           secret:
             secretName: github-ssh-key
             defaultMode: 0400
+        # Cluster-side, with the berth-ovis-auth Middleware that injects the
+        # same token (key: token). Optional: no Secret, no Ovis.
+        - name: ovis-token
+          secret:
+            secretName: berth-ovis-token
+            optional: true
+            defaultMode: 0400
 ---
 apiVersion: v1
 kind: Service
@@ -211,6 +234,11 @@ spec:
       protocol: TCP
       port: 7681
       targetPort: tty
+    # Ovis, for its own Ingress only (NetworkPolicy).
+    - name: ovis
+      protocol: TCP
+      port: 7317
+      targetPort: ovis
 ---
 # Its own host rather than a dashboard route: code-server is served at `/`
 # with nothing to strip, gets an origin of its own (service worker, storage),
@@ -244,3 +272,40 @@ spec:
                 name: berth-editor
                 port:
                   name: http
+---
+# Ovis at its own host: it has no base-path option, so it cannot be a
+# dashboard route, and it gets its own origin for its service worker and PWA
+# install. Ovis refuses every proxied visitor without OVIS_TOKEN, so after the
+# authz-proxy (the only sign-in) a second middleware, berth-ovis-auth, adds
+# `Authorization: Bearer <token>` and drops any Tailscale-User-Login a visitor
+# sends. That Middleware holds the token, so it lives with the berth-ovis-token
+# Secret in the cluster's own manifests, not here. Traefik keeps Host and sends
+# X-Forwarded-For/-Proto and the /ws upgrade, all of which Ovis needs.
+# `ovis.kieffer.me` needs a DNS record before this is applied.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: berth-editor-ovis
+  namespace: dev
+  labels:
+    app: berth-editor
+  annotations:
+    cert-manager.io/cluster-issuer: "letsencrypt-production"
+    traefik.ingress.kubernetes.io/router.middlewares: authz-proxy-authz-reverse-proxy@kubernetescrd,dev-berth-ovis-auth@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - ovis.kieffer.me
+      secretName: berth-editor-ovis-tls
+  rules:
+    - host: ovis.kieffer.me
+      http:
+        paths:
+          - pathType: Prefix
+            path: /
+            backend:
+              service:
+                name: berth-editor
+                port:
+                  name: ovis

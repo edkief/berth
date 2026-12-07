@@ -147,7 +147,7 @@ test('getEditor: no EDITOR_URL means no link, and no cluster call', async () => 
     } finally { cfg.editorUrl = saved; }
 });
 
-test('k8s/networkpolicy.yaml: the editor admits code-server from Traefik, ttyd from the dashboard, nothing else', () => {
+test('k8s/networkpolicy.yaml: the editor admits code-server and Ovis from Traefik, ttyd from the dashboard, nothing else', () => {
     const policy = manifests('networkpolicy.yaml').find((d) => d.metadata.name === 'berth-editor-ingress');
     assert.ok(policy, 'berth-editor-ingress is missing');
     assert.deepEqual(policy.spec.podSelector, { matchLabels: { app: 'berth-editor' } });
@@ -161,7 +161,7 @@ test('k8s/networkpolicy.yaml: the editor admits code-server from Traefik, ttyd f
                 namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } },
                 podSelector: { matchLabels: { 'app.kubernetes.io/name': 'traefik' } },
             }],
-            ports: [7686],
+            ports: [7686, 7317],
         },
         { from: [{ podSelector: { matchLabels: { app: 'berth-dashboard' } } }], ports: [7681] },
     ]);
@@ -171,6 +171,7 @@ test('k8s/networkpolicy.yaml: the editor admits code-server from Traefik, ttyd f
     const ports = Object.fromEntries(d.spec.template.spec.containers[0].ports.map((p) => [p.name, p.containerPort]));
     assert.equal(ports['code-ui'], 7686);
     assert.equal(ports.tty, 7681);
+    assert.equal(ports.ovis, 7317);
 });
 
 test('editorTerminal: a live pod started with HERDR_ENABLE and a tty port', () => {
