@@ -279,7 +279,9 @@ spec:
 # authz-proxy (the only sign-in) a second middleware, berth-ovis-auth, adds
 # `Authorization: Bearer <token>` and drops any Tailscale-User-Login a visitor
 # sends. That Middleware holds the token, so it lives with the berth-ovis-token
-# Secret in the cluster's own manifests, not here. Traefik keeps Host and sends
+# Secret in the cluster's own manifests, not here (in the editor's namespace:
+# Traefik names it <namespace>-berth-ovis-auth, so a cluster that runs the
+# editor elsewhere than `dev` changes the annotation to match). Traefik keeps Host and sends
 # X-Forwarded-For/-Proto and the /ws upgrade, all of which Ovis needs.
 # `ovis.kieffer.me` needs a DNS record before this is applied.
 apiVersion: networking.k8s.io/v1
