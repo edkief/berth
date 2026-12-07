@@ -59,7 +59,9 @@ Browser
 Beside them, outside the dashboard: the **standalone editor**, one
 always-on code-server Deployment at its own host (`k8s/editor.yaml`, see
 *Editor (standalone)* below). The dashboard links to it, and proxies one thing
-into it: the herdr terminal's ttyd (`:7681`, through its Service).
+into it: the herdr terminal's ttyd (`:7681`, through its Service). With
+`OVIS_ENABLE`, the editor also serves Ovis (`:7317`), a browser/PWA frontend on
+the same herdr session, at a host of its own (see *Ovis* below).
 
 The dashboard creates Kubernetes objects; it never shells out. A runaway agent
 now OOMs its own pod instead of taking down every session and the UI with it —
@@ -87,6 +89,7 @@ which is the reason this design replaced the previous single-pod one.
 | `k8s/editor.yaml` + `entrypoint.sh` `WORKSPACE_MODE=editor` | The standalone editor: Deployment, PVC, Service, Ingress, and the bootstrap/agent mode it runs in (`editorHealth()` in `agent.js`) |
 | `supervisord.conf` `[program:herdr]` + `entrypoint.sh` `HERDR_SERVER` | The editor's opt-in background herdr server, its PVC state and agent integrations |
 | `supervisord.conf` `[program:herdr-core]` + `entrypoint.sh` `HERDR_CORE_SERVER` | The editor's opt-in herdr-core (`hc`), what the herdr app attaches to over SSH |
+| `supervisord.conf` `[program:ovis]` + `bootstrap/ovis.sh` + `entrypoint.sh` `OVIS_SERVER` | The editor's opt-in Ovis, a browser/PWA frontend on its herdr server, served at `ovis.kieffer.me` |
 | `workspace/bootstrap/sshd.sh` + `ssh-session.sh` + `entrypoint.sh` `SSH_SERVER` | The editor's opt-in non-root sshd, and the forced command that lands a login in herdr |
 | `supervisord.conf` `[program:agent-runner]` + `bootstrap/agent-runner.sh` + `entrypoint.sh` `WORKSPACE_MODE=agent` | Agent mode: a caller-supplied runner in place of `claude remote`, and its readiness/liveness (`runnerHealth()`, `runnerLive()` in `agent.js`) |
 | `dashboard/lib/editor.js` | `editorStatus()` — the header's Editor dot from `app=berth-editor` pods; `editorTerminal()` — whether they run the herdr terminal; the `/editor-tty` route constants |
@@ -615,6 +618,54 @@ panes do not run through `hc`.
   supervised core (which inherits the pod env) agreeing.
 - **Never readiness or liveness**, like herdr.
 
+### Ovis (editor only, `OVIS_ENABLE`)
+
+[Ovis](https://github.com/devswha/ovis) is a browser and phone frontend on
+herdr: each agent as a chat, approvals and questions as cards, push alerts,
+and the real terminal one click away. It installs as a PWA over HTTPS, so one
+address serves desktop and phone. It **supplements** the herdr terminal: the
+same session as `/terminal/editor/`, VS Code's `herdr` and SSH.
+
+- **On the herdr server, not herdr-core.** One Ovis serves one runtime, and
+  herdr is the session every other way in shares; the Herdr app keeps
+  herdr-core. `bootstrap/ovis.sh` pins `OVIS_RUNTIME=herdr` and
+  `HERDR_SOCKET` (under `~/.config/herdr`, on the PVC).
+- **Editor mode only, with herdr and a token.** `entrypoint.sh` sets
+  `OVIS_SERVER=true` (supervisord's autostart for `[program:ovis]`) only with
+  `WORKSPACE_MODE=editor`, `OVIS_ENABLE`, `HERDR_SERVER`, and a non-empty
+  `OVIS_TOKEN_FILE` (default `/run/secrets/ovis-token/token`, the optional
+  `berth-ovis-token` Secret). Missing any of them: a warning and no Ovis.
+  The token is not optional: behind a proxy, an Ovis without one counts every
+  visitor the proxy admits as this computer.
+- **The token stays out of the pod env.** The launcher reads it into its own
+  process only; every herdr pane would otherwise inherit it.
+- **Its own host, not a dashboard route.** Ovis has no base-path option, so it
+  cannot sit under `/x/<id>/` like ttyd, codexapp or code-server. The
+  `berth-editor-ovis` Ingress serves `ovis.kieffer.me` (an origin of its own
+  for its service worker and PWA install) through the Service's `ovis` port.
+  Traefik already does what Ovis asks of a proxy: it keeps `Host`, sends
+  `X-Forwarded-For`/`-Proto`, and passes the `/ws` upgrade.
+- **One sign-in.** The Ingress chains the authz-proxy middleware, then
+  `berth-ovis-auth`, a Traefik headers Middleware that adds
+  `Authorization: Bearer <token>` (and drops a visitor's
+  `Tailscale-User-Login`). That Middleware holds the token, so it lives
+  cluster-side with the Secret, not in this repo. Never drop the authz-proxy:
+  past it, the injected token lets anyone in.
+- **Its NetworkPolicy port**, 7317, admits only Traefik, like code-server.
+- **Pinned in the image** (`OVIS_VERSION` plus three `OVIS_*_SHA256` from the
+  release's `ovis-server.SHA256SUMS`, bumped together) at `/opt/ovis`: the
+  compiled server (no Bun), its client in `dist/` beside it (where
+  `ovis-server serve` looks), and the Rust PTY host (`OVIS_PTY_SIDECAR_BIN`;
+  without it terminals are mirrored). The directory is root-owned and
+  `OVIS_AUTO_UPDATE=0`, so the in-app updater cannot move off the pin.
+- **State on the PVC**, `OVIS_STATE_DIR=/workspace/_home/ovis` (push keys,
+  device subscriptions, settings).
+- **Anonymous telemetry off** (`OVIS_TELEMETRY`, default 0). The Ovis relay,
+  Tailscale serve and the LAN HTTPS listener stay off: the authz-proxy host
+  covers phones.
+- **Never readiness or liveness**, like herdr. A start that keeps failing
+  ends `FATAL`.
+
 ## Agent mode (`WORKSPACE_MODE=agent`)
 
 A third mode of the workspace image, for a pod that **another system** creates
@@ -711,6 +762,7 @@ branch checkout and `_home/`), proxied at `/files/<id>/` and linked as
   _home/herdr/{config,state,home}/ ← editor only, with HERDR_ENABLE
   _home/herdr-core/{state,config}/ ← editor only, with HERDR_CORE_ENABLE
   _home/ssh/                ← editor only, with SSH_ENABLE: sshd host keys
+  _home/ovis/               ← editor only, with OVIS_ENABLE: OVIS_STATE_DIR
   main/                     ← checkout
   feature-x/                ← checkout
 ```
