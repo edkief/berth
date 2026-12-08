@@ -30,6 +30,7 @@ RUN apt-get update && apt-get install -y \
     openssh-server \
     rsync \
     unzip \
+    jq \
     python3 python3-venv \
     openjdk-21-jdk  \
     postgresql postgresql-contrib \
@@ -86,6 +87,31 @@ RUN curl -fsSL -o /tmp/herdr-core.tar.gz \
     && chmod 755 /usr/local/bin/herdr-core \
     && ln -sf herdr-core /usr/local/bin/hc \
     && rm /tmp/herdr-core.tar.gz
+
+# Cluster tools for approved kubectl access (berth-kube, KUBE_ACCESS_ENABLE):
+# present everywhere, but a workspace holds no credential until a request is
+# approved through authz-proxy and the dashboard hands it a short-lived token.
+# Each is pinned by version and sha256, from its upstream checksum file: bump
+# both together.
+ARG KUBECTL_VERSION=1.37.3
+ARG KUBECTL_SHA256=9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c
+ARG HELM_VERSION=4.3.3
+ARG HELM_SHA256=6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+ARG K9S_VERSION=0.60.0
+ARG K9S_SHA256=5a85507b091a02d5891c90c2265d94f3ceb87b37bd9104f463fb919e7d71c53d
+RUN curl -fsSL -o /usr/local/bin/kubectl \
+        "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl" \
+    && echo "${KUBECTL_SHA256}  /usr/local/bin/kubectl" | sha256sum -c - \
+    && chmod 755 /usr/local/bin/kubectl \
+    && curl -fsSL -o /tmp/helm.tar.gz "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz" \
+    && echo "${HELM_SHA256}  /tmp/helm.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/helm.tar.gz --no-same-owner --strip-components=1 -C /usr/local/bin linux-amd64/helm \
+    && curl -fsSL -o /tmp/k9s.tar.gz \
+        "https://github.com/derailed/k9s/releases/download/v${K9S_VERSION}/k9s_Linux_amd64.tar.gz" \
+    && echo "${K9S_SHA256}  /tmp/k9s.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/k9s.tar.gz --no-same-owner -C /usr/local/bin k9s \
+    && chmod 755 /usr/local/bin/helm /usr/local/bin/k9s \
+    && rm /tmp/helm.tar.gz /tmp/k9s.tar.gz
 
 # Ovis, the editor's only, behind OVIS_ENABLE: a browser/PWA frontend on the
 # herdr server (bootstrap/ovis.sh). The release's compiled server (no Bun), its
