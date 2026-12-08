@@ -221,6 +221,12 @@ spec:
           envFrom:
             - secretRef:
                 name: claude-config-s3-rw
+            # kubectl access for workspaces (KUBE_ACCESS_*: the authz-proxy URL,
+            # CIBA client id and secret, login hint). Optional: without it the
+            # feature is off. Needs k8s/kube-access.yaml for the token RBAC.
+            - secretRef:
+                name: berth-kube-access
+                optional: true
           volumeMounts:
             - name: config
               mountPath: /home/node/.claude

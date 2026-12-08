@@ -1,0 +1,45 @@
+# The authz-proxy side of workspace kubectl access: one PrivilegedIntent per
+# access level. Apply where authz-proxy runs (PrivilegedIntents are
+# cluster-scoped and owned by cluster admins), after:
+#
+#   1. Admin -> OAuth Clients: create a backchannel-only client (just the
+#      "Backchannel approval (CIBA)" grant, no redirect URIs) and put its id and
+#      secret in the berth-kube-access Secret (k8s/secrets.example.yaml);
+#   2. replacing `berth` below with that client id.
+#
+# The dashboard sends the request with the binding message
+#   "Berth kubectl READ-WRITE (cluster-admin) 15m · <repo>@<branch> · <reason>"
+# and you approve from the push notification, the pending-approvals panel
+# (pick the match code berth-kube printed), or the approval link (passkey).
+#
+# The TTLs here are the step-up policy's, not the kube token's: a backchannel
+# approval elevates no session, and the token's own 10-30 min lifetime is set
+# by the dashboard (KUBE_ACCESS_TTL_*).
+apiVersion: authz.io/v1
+kind: PrivilegedIntent
+metadata:
+  name: berth-kube-read
+spec:
+  displayName: "Berth: kubectl read-only"
+  description: "A workspace agent gets a view token for the cluster (no Secrets), for up to 30 minutes"
+  idleTtlSeconds: 300
+  absoluteTtlSeconds: 300
+  maxAuthAgeSeconds: 43200
+  allowedMethods: [push, passkey, dashboard_otp]
+  allowedRequesters: [berth]
+---
+apiVersion: authz.io/v1
+kind: PrivilegedIntent
+metadata:
+  name: berth-kube-admin
+spec:
+  displayName: "Berth: kubectl cluster-admin"
+  description: "A workspace agent gets a cluster-admin token, for up to 30 minutes"
+  idleTtlSeconds: 300
+  absoluteTtlSeconds: 300
+  # A fresher sign-in for the stronger grant.
+  maxAuthAgeSeconds: 14400
+  allowedMethods: [push, passkey, dashboard_otp]
+  allowedRequesters: [berth]
+  # Optional: only users holding one of these authz-proxy roles may approve.
+  # requiredRoles: [cluster-admin]
