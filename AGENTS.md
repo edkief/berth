@@ -104,6 +104,9 @@ which is the reason this design replaced the previous single-pod one.
 | `workspace/bootstrap/clone.sh` | Clone/refresh into `/workspace/<branch-slug>` |
 | `shared/claude-config-sync/` | S3 sync CLI, copied into **both** images |
 | `k8s/dashboard.yaml` | SA, Role, RoleBinding, PVC, PriorityClass, ResourceQuotas, Deployment, Service, Ingress |
+| `dashboard/lib/kubeAccess.js` + `lib/ciba.js` | The kubectl-access broker: polls workspace agents for a request, runs authz-proxy's CIBA approval, verifies it, mints a pod-bound token |
+| `workspace/kube-access.js` + `workspace/bin/berth-kube` | The in-pod half: the agent's `/kube/*` endpoints and the scriptlet that calls them |
+| `k8s/kube-access.yaml` + `k8s/kube-access-intents.example.yaml` | The two ServiceAccounts and what they may do, the dashboard's TokenRequest right, and the authz-proxy intents |
 | `dashboard/.env.example` | Every dashboard setting; a test asserts it matches `lib/config.js` |
 | `workspace/.env.example` | The dashboard→pod env contract; a test asserts it matches `lib/podTemplate.js` |
 | `docs/codex-migration.md` | The assessment behind the Codex UI's design (auth model, why remote control doesn't port); kept as background, not current status |
@@ -708,6 +711,88 @@ here proxies into it: the caller talks to its runner.
   Settings, skills and plugins still pull, read-only S3 keys included. An
   explicit `WORKSPACE_TOKEN_SYNC=1` restores both.
 
+## kubectl access (opt-in, approved per request)
+
+A workspace has no cluster access: `automountServiceAccountToken: false`, and
+nothing hands it a credential. On the occasion an agent needs one,
+`berth-kube ro|rw` asks, **you approve it in authz-proxy**, and the workspace
+gets a short-lived token. Off unless the dashboard has `KUBE_ACCESS_*`
+(normally from the optional Secret `berth-kube-access`); takes effect for
+workspaces started afterwards. authz-proxy needs no code change: it is its
+backchannel (CIBA) approval over PrivilegedIntents
+(`authz-proxy/docs/STEP_UP_APPROVAL.md`, *Backchannel*).
+
+```
+berth-kube rw --ttl 15m --reason "roll back payments-api"
+  → agent :7682 POST /kube/request          (queued, in memory)
+  ← dashboard polls GET /kube/request        (every KUBE_ACCESS_POLL_MS)
+  → authz-proxy POST /api/auth/bc-authorize  (intent berth-kube-admin)
+  → agent: pending + match code              (berth-kube prints it)
+    … you approve: push / pending-approvals panel / passkey link …
+  ← authz-proxy /api/auth/token → approval JWT, verified
+  → TokenRequest berth-kube-rw, bound to the Pod, 10–30 min
+  → agent: approved + kubeconfig             (~/.kube/config, 0600)
+```
+
+- **Pull, not push.** The dashboard polls each running workspace's agent; the
+  workspace never calls the dashboard. No new network path into the dashboard,
+  and no pod to authenticate: the requester is the pod that was polled, and the
+  token is bound to that pod's uid. A pod replaced while the approval was
+  pending gets nothing.
+- **The dashboard writes the binding message**, not the pod: level and TTL
+  first, then `repo@branch` from the pod's annotations, then the agent's reason,
+  last and truncated to authz-proxy's 140 characters. A misleading reason can
+  only trail the facts. It is pre-sanitised exactly as authz-proxy sanitises it,
+  so the hash it signs is the one verified.
+- **Nothing is minted before the approval verifies** (`ciba.js`
+  `verifyApprovalToken()`): RS256 against authz-proxy's JWKS, `iss`
+  (`KUBE_ACCESS_ISSUER`, its `NEXTAUTH_URL`), `aud` = our client id, `typ`
+  `step-up-approval+jwt`, `exp`, the **intent** (a read approval cannot mint
+  read-write), and the **binding-message hash**. No new dependency: fetch and
+  node:crypto.
+- **What a token can do is IaC**, `k8s/kube-access.yaml`: `berth-kube-ro` →
+  `view` (cluster-wide, no Secrets), `berth-kube-rw` → `cluster-admin`. The
+  dashboard only chooses which of the two to mint for. Change a binding there,
+  never in code.
+- **Lifetime: 10 to 30 minutes.** 600 s is TokenRequest's minimum; 1800 s is a
+  hard cap in `config.js` that `KUBE_ACCESS_TTL_MAX` can lower but not raise.
+  Default 15 min. Early revocation is deleting the pod (the token is bound to
+  it); there is no revoke button.
+- **The ServiceAccounts live in `dev`**, because a bound object must be in its
+  ServiceAccount's namespace. So anything that may create pods in `dev` could
+  run as `berth-kube-rw`. Today that is only the dashboard; a test asserts the
+  workspace pod template never names either SA, and keeps `automount` off.
+- **Accepted risk: the dashboard can mint cluster-admin.** Its one new right is
+  a namespaced Role, `create` on `serviceaccounts/token` for exactly those two
+  names, but the approval check is in the dashboard's code, not the apiserver.
+  A compromised dashboard reaches past `dev`. That is why the whole feature is
+  opt-in (apply `kube-access.yaml`, create the Secret), and why the CIBA
+  client is backchannel-only: its secret can start approvals, never sign anyone
+  in.
+- **The credential crosses the pod network** from the dashboard to the agent
+  in plain HTTP, like every other agent call; the NetworkPolicy admits only the
+  dashboard to :7682. The agent's update endpoint is unauthenticated, so a
+  process *inside* the pod could forge one, which only writes a kubeconfig it
+  already had to have.
+- **The agent keeps the credential in the file, not in memory**: it writes
+  `~/.kube/config` atomically (0600, dir 0700), backs up a kubeconfig it did not
+  write, deletes its own at expiry if unchanged, and reports
+  `kube: {access, expiresAt}` in `/healthz`. The card shows that as a
+  *kubectl rw · until 14:32* chip (red for rw), so a live grant is never
+  invisible. One request at a time; one nobody picks up expires after 10 min
+  (`STALE_MS`).
+- **`berth-kube`** (bash, curl and jq) exits 0 approved, 2 denied, 3 expired,
+  4 not enabled, 5 a request already waiting, 1 otherwise. `berth-kube status`
+  shows the current request. `kubectl`, `helm` and `k9s` are in the image,
+  pinned by version and sha256.
+- **Workspace mode only.** The editor's agent port is closed to the dashboard,
+  and agent-mode pods are not the dashboard's.
+
+Setup: an authz-proxy OIDC client with only the CIBA grant; the intents in
+`k8s/kube-access-intents.example.yaml` (applied where authz-proxy runs), with
+that client in `allowedRequesters`; `kubectl apply -f k8s/kube-access.yaml`; the
+`berth-kube-access` Secret (`k8s/secrets.example.yaml`); restart the dashboard.
+
 ## Files (filebrowser sidecar)
 
 Every workspace pod also runs [filebrowser](https://github.com/filebrowser/filebrowser)
@@ -1004,10 +1089,10 @@ narrow TOCTOU window remains.)
 
 | Method | Path | Notes |
 |---|---|---|
-| `GET` | `/api/info` | Namespace, workspace image, `metricsAvailable`, defaults |
+| `GET` | `/api/info` | Namespace, workspace image, `metricsAvailable`, defaults, `kubeAccess` (enabled, TTLs) |
 | `GET` | `/api/editor` | The standalone editor: `{url, status, terminalUrl}` (`running`/`starting`/`down`/`unknown`; `terminalUrl` is `/terminal/editor/` when it runs herdr, else null), or `{url: null}` without `EDITOR_URL` |
 | `GET` | `/api/repos`, `/api/branches?repo=` | GitHub listing |
-| `GET` | `/api/sessions`, `/api/sessions/:id` | 30 s cache, skipped while anything is unsettled; each session carries `terminalUrl`, `codexUrl`, `filesUrl`, (once discovered) `claudeUrl`, and with Ralph enabled `ralphUrl` + `ralph` |
+| `GET` | `/api/sessions`, `/api/sessions/:id` | 30 s cache, skipped while anything is unsettled; each session carries `terminalUrl`, `codexUrl`, `filesUrl`, (once discovered) `claudeUrl`, and with Ralph enabled `ralphUrl` + `ralph`; `kube` while a kubectl grant is live |
 | `POST` | `/api/sessions` | **202** / 400 / **409** / 429 |
 | `GET` · `PUT` · `DELETE` | `/api/resource-profiles/*` | Manage PVC-backed requests/limits and the startup default |
 | `DELETE` | `/api/sessions/:id` | 202; keeps the PVC unless `?deletePvc=true` |
@@ -1048,6 +1133,12 @@ RBAC is a **namespaced Role** in `dev`. Two deliberate omissions:
 `create` on pods is inherently escalation-adjacent (it can mount any Secret in
 the namespace). Keep the Role namespaced, never a ClusterRole, and keep the
 ingress auth middleware.
+
+With kubectl access applied (`k8s/kube-access.yaml`), the dashboard also holds
+a second namespaced Role: `create` on `serviceaccounts/token`, limited by
+`resourceNames` to `berth-kube-ro` and `berth-kube-rw`. Those two are bound
+cluster-wide (`view`, `cluster-admin`): the ClusterRoleBindings are theirs,
+never the dashboard's. See *kubectl access*.
 
 **The quota counts workspace pods only.** A ResourceQuota cannot select by
 label, so workspace pods carry the `berth-workspace` PriorityClass (value 0, no
@@ -1134,6 +1225,11 @@ Secrets: see `k8s/secrets.example.yaml` (`github-ssh-key`,
 `claude-config-s3-rw`, `claude-config-s3-ro`).
 
 ## Bundled workspace tooling
+
+`kubectl`, `helm` and `k9s` are in the image, each pinned by version and
+sha256 (`KUBECTL_*`, `HELM_*`, `K9S_*` in the Dockerfile; bump both together),
+with `jq` for `berth-kube`. They hold no credential until a request is
+approved; see *kubectl access*.
 
 The workspace image also carries `gh` (GitHub CLI, pre-authenticated from the
 same PAT used for cloning) and Playwright, with a `playwright-mcp` MCP server

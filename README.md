@@ -148,6 +148,7 @@ kubectl apply -f k8s/dashboard.yaml \
                -f k8s/networkpolicy.yaml \
                -f k8s/cleanup-cronjob.yaml
 kubectl apply -f k8s/editor.yaml      # optional: the standalone editor (after networkpolicy.yaml)
+kubectl apply -f k8s/kube-access.yaml # optional: approved kubectl access for workspaces (see AGENTS.md)
 ```
 
 `k8s/dashboard.yaml` also creates the cluster-scoped `berth-workspace`
@@ -225,6 +226,14 @@ error rather than an obvious misconfiguration.
   runs an sshd (port 2222, keys only) whose logins land in that herdr session,
   for a native phone client such as Termius or Blink; `scp`/`rsync`/sftp work
   too. Exposing the port is up to your cluster manifests.
+- **kubectl** — workspaces have no cluster access by default. With kube access
+  set up (`k8s/kube-access.yaml`, the `berth-kube-access` Secret, and two
+  PrivilegedIntents in authz-proxy), `berth-kube ro` or `berth-kube rw` in a
+  workspace asks authz-proxy to have you approve it (push, the pending-approvals
+  panel with the printed match code, or a passkey link). On approval the
+  workspace gets a 10–30 minute token, `view` or `cluster-admin`, bound to its
+  pod, in `~/.kube/config`; the card shows it while it lasts. `kubectl`,
+  `helm` and `k9s` are in the image.
 - **Open Claude** appears once the workspace's Claude Remote session has
   actually printed a `claude.ai/code` link in its pane — the card links straight
   to that live session instead of just the terminal.
