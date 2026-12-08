@@ -33,7 +33,9 @@ COPY shared/claude-config-sync/claude-config-sync /usr/local/bin/claude-config-s
 RUN chmod +x /usr/local/bin/claude-config-sync
 
 WORKDIR /app
-COPY dashboard/package.json dashboard/package-lock.json* ./
+# .npmrc points the @authz-proxy scope at the private registry (anonymous
+# reads), for @authz-proxy/sdk: the kube-access broker's CIBA client.
+COPY dashboard/package.json dashboard/package-lock.json* dashboard/.npmrc ./
 RUN npm install --omit=dev && npm cache clean --force
 COPY dashboard/server.js ./server.js
 COPY dashboard/prune-pvcs.js ./prune-pvcs.js

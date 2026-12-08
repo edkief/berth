@@ -1,88 +1,110 @@
 'use strict';
 
-// authz-proxy backchannel (CIBA) client: the approval token is the only thing
-// standing between a request typed by an agent and a cluster-admin token, so
-// every check it makes is exercised here against a locally signed JWT.
+// The CIBA adapter over @authz-proxy/sdk/backchannel. The approval token is
+// the only thing standing between a request typed by an agent and a
+// cluster-admin token, so the checks the SDK makes *as this client configures
+// it* (issuer, audience, intent, binding message) are exercised here against
+// locally signed tokens and a fake JWKS -- real SDK, no network.
 
 const test = require('node:test');
 const assert = require('node:assert');
 const crypto = require('node:crypto');
 
-const {
-    createCibaClient, verifyApprovalToken, hashBindingMessage, CibaError,
-} = require('../lib/ciba');
+const { createCibaClient } = require('../lib/ciba');
+const { hashBindingMessage } = require('@authz-proxy/sdk/backchannel');
 
 const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const other = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const JWK = { ...publicKey.export({ format: 'jwk' }), kid: 'authz-proxy-key', alg: 'RS256', use: 'sig' };
 
-const ISSUER = 'https://auth.example.com';
+const BASE = 'https://auth.example.com';
 const CLIENT = 'berth';
 const INTENT = 'berth-kube-admin';
 const MESSAGE = 'Berth kubectl READ-WRITE (cluster-admin) 15m · edkief/berth@main';
-const NOW = 1_800_000_000_000;
+
+let HASH;
+test.before(async () => { HASH = await hashBindingMessage(MESSAGE); });
 
 function sign(claims = {}, header = {}, key = privateKey) {
+    const nowSec = Math.floor(Date.now() / 1000);
     const h = { alg: 'RS256', typ: 'step-up-approval+jwt', kid: 'authz-proxy-key', ...header };
     const p = {
-        iss: ISSUER, aud: CLIENT, sub: 'alice', intent: INTENT,
-        binding_message_hash: hashBindingMessage(MESSAGE),
-        iat: NOW / 1000, exp: NOW / 1000 + 300, ...claims,
+        iss: BASE, aud: CLIENT, sub: 'alice', intent: INTENT, jti: 'r1', auth_req_id: 'r1',
+        binding_message_hash: HASH, amr: ['push'],
+        iat: nowSec, approved_at: nowSec, exp: nowSec + 300, ...claims,
     };
     const enc = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
     const data = `${enc(h)}.${enc(p)}`;
     return `${data}.${crypto.sign('RSA-SHA256', Buffer.from(data), key).toString('base64url')}`;
 }
 
-const opts = (over = {}) => ({
-    getKey: async (kid) => (kid === 'authz-proxy-key' ? publicKey : null),
-    issuer: ISSUER, audience: CLIENT, intent: INTENT, bindingMessage: MESSAGE, now: NOW, ...over,
+const json = (status, body) => new Response(JSON.stringify(body), {
+    status, headers: { 'content-type': 'application/json' },
 });
 
-async function rejects(token, over, pattern) {
-    await assert.rejects(verifyApprovalToken(token, opts(over)), (err) => {
-        assert.ok(err instanceof CibaError);
-        assert.strictEqual(err.code, 'invalid_approval');
-        assert.match(err.message, pattern);
-        return true;
+/** A fetch double: records form posts and answers from per-path queues. */
+function fakeFetch(routes) {
+    const calls = [];
+    const impl = async (url, init = {}) => {
+        const path = new URL(url).pathname;
+        calls.push({ path, init, form: init.body ? Object.fromEntries(new URLSearchParams(init.body)) : null });
+        const handler = routes[path];
+        if (!handler) throw new TypeError('fetch failed');
+        const answer = typeof handler === 'function' ? handler(calls) : handler.shift();
+        if (answer instanceof Error) throw answer;
+        return json(answer.status, answer.body);
+    };
+    impl.calls = calls;
+    return impl;
+}
+
+// The SDK caches a JWKS per URI for the process, so each test that verifies
+// gets its own authz-proxy host.
+let hostN = 0;
+function client(over = {}) {
+    const base = `https://auth${hostN++}.example.com`;
+    return createCibaClient({
+        baseUrl: `${base}/`, issuer: BASE, clientId: CLIENT, clientSecret: 's:ec',
+        jwksFetch: async () => json(200, { keys: [JWK] }),
+        sleep: async () => {},
+        ...over,
     });
 }
 
-test('a well-formed approval verifies and returns its claims', async () => {
-    const payload = await verifyApprovalToken(sign(), opts());
-    assert.strictEqual(payload.sub, 'alice');
-    assert.strictEqual(payload.intent, INTENT);
-});
+async function rejects(token, expected, pattern) {
+    await assert.rejects(client().verify(token, { intent: INTENT, bindingMessage: MESSAGE, ...expected }),
+        (err) => {
+            assert.strictEqual(err.code, 'verification_failed');
+            if (pattern) assert.match(`${err.message} ${err.cause?.message || ''}`, pattern);
+            return true;
+        });
+}
 
-test('aud may be an array that contains this client', async () => {
-    await verifyApprovalToken(sign({ aud: ['x', CLIENT] }), opts());
+test('a well-formed approval verifies, with the approver and method', async () => {
+    const claims = await client().verify(sign(), { intent: INTENT, bindingMessage: MESSAGE });
+    assert.strictEqual(claims.username, 'alice');
+    assert.strictEqual(claims.authReqId, 'r1');
+    assert.deepStrictEqual(claims.amr, ['push']);
 });
 
 test('a token signed by another key is refused', async () => {
-    await rejects(sign({}, {}, other.privateKey), {}, /bad signature/);
+    await rejects(sign({}, {}, other.privateKey), {}, /signature/);
 });
 
 test('a tampered payload is refused', async () => {
     const [h, , s] = sign().split('.');
-    const forged = Buffer.from(JSON.stringify({ intent: INTENT })).toString('base64url');
-    await rejects(`${h}.${forged}.${s}`, {}, /bad signature/);
+    const forged = Buffer.from(JSON.stringify({ intent: INTENT, aud: CLIENT, iss: BASE, sub: 'mallory', exp: 9e9 })).toString('base64url');
+    await rejects(`${h}.${forged}.${s}`, {}, /signature/);
 });
 
-test('an unknown kid is refused', async () => {
-    await rejects(sign({}, { kid: 'nope' }), {}, /unknown signing key/);
+test('a token of another typ (an ID token, say) is refused', async () => {
+    await rejects(sign({}, { typ: 'JWT' }), {}, /typ/);
 });
 
-test('alg other than RS256 is refused before any key lookup', async () => {
-    await rejects(sign({}, { alg: 'none' }), {}, /unexpected alg/);
-});
-
-test('a token of another typ (e.g. an ID token) is refused', async () => {
-    await rejects(sign({}, { typ: 'JWT' }), {}, /unexpected typ/);
-});
-
-test('wrong issuer, audience or expiry is refused', async () => {
-    await rejects(sign({ iss: 'https://evil.example.com' }), {}, /issuer/);
-    await rejects(sign({ aud: 'someone-else' }), {}, /audience/);
-    await rejects(sign({ exp: NOW / 1000 - 120 }), {}, /expired/);
+test('wrong issuer, audience or an expired token is refused', async () => {
+    await rejects(sign({ iss: 'https://evil.example.com' }), {}, /iss/);
+    await rejects(sign({ aud: 'someone-else' }), {}, /aud/);
+    await rejects(sign({ exp: Math.floor(Date.now() / 1000) - 120 }), {}, /exp/);
 });
 
 test('an approval for the read-only intent cannot mint read-write', async () => {
@@ -93,52 +115,27 @@ test('an approval for a different binding message is refused', async () => {
     await rejects(sign(), { bindingMessage: `${MESSAGE} (edited)` }, /binding message/);
 });
 
-test('garbage is refused as malformed', async () => {
-    await rejects('a.b', {}, /malformed/);
-    await rejects('!!.!!.!!', {}, /malformed/);
-});
-
-/** A fetch double that records calls and answers from a queue of handlers. */
-function fakeFetch(routes) {
-    const calls = [];
-    const impl = async (url, init = {}) => {
-        const path = new URL(url).pathname;
-        calls.push({ path, init, form: init.body ? Object.fromEntries(new URLSearchParams(init.body)) : null });
-        const handler = routes[path];
-        const answer = typeof handler === 'function' ? handler(calls) : handler.shift();
-        return {
-            status: answer.status, ok: answer.status < 300,
-            json: async () => answer.body,
-        };
-    };
-    impl.calls = calls;
-    return impl;
-}
-
-test('requestApproval sends client_secret_basic and the request fields', async () => {
+test('requestApproval sends client_secret_basic, as-is, and the request fields', async () => {
     const fetchImpl = fakeFetch({
         '/api/auth/bc-authorize': [{ status: 200, body: {
             auth_req_id: 'r1', expires_in: 120, interval: 5, match_code: '42', approval_uri: 'https://a/x',
         } }],
     });
-    const c = createCibaClient({ baseUrl: 'https://auth.example.com/', issuer: ISSUER, clientId: CLIENT, clientSecret: 's:ec', fetchImpl });
-    const r = await c.requestApproval({ loginHint: 'alice', intent: INTENT, bindingMessage: MESSAGE, requestedExpiry: 120 });
+    const r = await client({ fetchImpl }).requestApproval({
+        loginHint: 'alice', intent: INTENT, bindingMessage: MESSAGE, requestedExpiry: 120,
+    });
     assert.deepStrictEqual(r, { authReqId: 'r1', expiresIn: 120, interval: 5, matchCode: '42', approvalUri: 'https://a/x' });
     const call = fetchImpl.calls[0];
-    assert.strictEqual(call.init.headers.authorization,
-        `Basic ${Buffer.from('berth:s:ec').toString('base64')}`);
+    assert.strictEqual(call.init.headers.authorization, `Basic ${Buffer.from('berth:s:ec').toString('base64')}`);
     assert.deepStrictEqual(call.form, {
         login_hint: 'alice', intent: INTENT, binding_message: MESSAGE, requested_expiry: '120',
     });
 });
 
 test('requestApproval surfaces the OAuth error code', async () => {
-    const fetchImpl = fakeFetch({
-        '/api/auth/bc-authorize': [{ status: 400, body: { error: 'unauthorized_client' } }],
-    });
-    const c = createCibaClient({ baseUrl: 'https://a', issuer: ISSUER, clientId: CLIENT, clientSecret: 's', fetchImpl });
-    await assert.rejects(c.requestApproval({ loginHint: 'a', intent: 'i', bindingMessage: 'm' }),
-        (err) => err.code === 'unauthorized_client');
+    const fetchImpl = fakeFetch({ '/api/auth/bc-authorize': [{ status: 400, body: { error: 'unauthorized_client' } }] });
+    await assert.rejects(client({ fetchImpl }).requestApproval({ loginHint: 'a', intent: 'i', bindingMessage: 'm' }),
+        /unauthorized_client/);
 });
 
 test('waitForApproval polls through pending and slow_down to an approval', async () => {
@@ -149,45 +146,32 @@ test('waitForApproval polls through pending and slow_down to an approval', async
             { status: 200, body: { approval_token: 'tok' } },
         ],
     });
-    const c = createCibaClient({ baseUrl: 'https://a', issuer: ISSUER, clientId: CLIENT, clientSecret: 's', fetchImpl });
-    const sleeps = [];
-    let t = 0;
-    const r = await c.waitForApproval('r1', {
-        interval: 5, expiresIn: 120,
-        sleep: async (ms) => { sleeps.push(ms); t += ms; }, now: () => t,
-    });
+    // interval 0: the SDK sleeps for real between polls.
+    const r = await client({ fetchImpl }).waitForApproval('r1', { interval: 0, expiresIn: 120 });
     assert.deepStrictEqual(r, { status: 'approved', approvalToken: 'tok' });
-    assert.deepStrictEqual(sleeps, [5000, 5000, 10000]);
+    assert.strictEqual(fetchImpl.calls.length, 3);
     assert.strictEqual(fetchImpl.calls[0].form.grant_type, 'urn:openid:params:grant-type:ciba');
 });
 
-test('waitForApproval returns denial and expiry as results', async () => {
-    for (const [error, status] of [['access_denied', 'denied'], ['expired_token', 'expired']]) {
+test('waitForApproval returns denial and expiry as results, not throws', async () => {
+    for (const [error, status] of [['access_denied', 'denied'], ['expired_token', 'expired'], ['invalid_grant', 'error']]) {
         const fetchImpl = fakeFetch({ '/api/auth/token': [{ status: 400, body: { error } }] });
-        const c = createCibaClient({ baseUrl: 'https://a', issuer: ISSUER, clientId: CLIENT, clientSecret: 's', fetchImpl });
-        const r = await c.waitForApproval('r1', { sleep: async () => {} });
-        assert.strictEqual(r.status, status);
+        const r = await client({ fetchImpl }).waitForApproval('r1', { interval: 0 });
+        assert.strictEqual(r.status, status, error);
     }
+});
+
+test('a network blip while polling is retried, not reported', async () => {
+    const fetchImpl = fakeFetch({
+        '/api/auth/token': [new TypeError('fetch failed'), { status: 200, body: { approval_token: 'tok' } }],
+    });
+    const r = await client({ fetchImpl }).waitForApproval('r1', { interval: 0, expiresIn: 60 });
+    assert.deepStrictEqual(r, { status: 'approved', approvalToken: 'tok' });
 });
 
 test('waitForApproval gives up as expired at the request deadline', async () => {
     const fetchImpl = fakeFetch({ '/api/auth/token': () => ({ status: 400, body: { error: 'authorization_pending' } }) });
-    const c = createCibaClient({ baseUrl: 'https://a', issuer: ISSUER, clientId: CLIENT, clientSecret: 's', fetchImpl });
     let t = 0;
-    const r = await c.waitForApproval('r1', {
-        interval: 5, expiresIn: 60, sleep: async (ms) => { t += ms; }, now: () => t,
-    });
+    const r = await client({ fetchImpl, now: () => (t += 100_000) }).waitForApproval('r1', { interval: 0, expiresIn: 60 });
     assert.strictEqual(r.status, 'expired');
-});
-
-test('verify() fetches the JWKS and checks the token against it', async () => {
-    const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'authz-proxy-key', alg: 'RS256', use: 'sig' };
-    const fetchImpl = fakeFetch({ '/.well-known/jwks.json': () => ({ status: 200, body: { keys: [jwk] } }) });
-    const c = createCibaClient({ baseUrl: 'https://a', issuer: ISSUER, clientId: CLIENT, clientSecret: 's', fetchImpl });
-    const token = sign({ exp: Math.floor(Date.now() / 1000) + 300 });
-    const payload = await c.verify(token, { intent: INTENT, bindingMessage: MESSAGE });
-    assert.strictEqual(payload.sub, 'alice');
-    // Cached: a second verify does not refetch.
-    await c.verify(token, { intent: INTENT, bindingMessage: MESSAGE });
-    assert.strictEqual(fetchImpl.calls.length, 1);
 });

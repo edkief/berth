@@ -37,7 +37,9 @@ const ANN_BRANCH = 'berth.kieffer.me/branch';
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
 // The same characters authz-proxy's sanitizeBindingMessage() blanks out. A
-// message it would change would hash differently from the one we verify.
+// message it would change would hash differently from the one we verify, and
+// the SDK refuses to send one (a test holds bindingMessage() to its
+// sanitizeBindingMessage()).
 // eslint-disable-next-line no-control-regex
 const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩﻿]/g;
 
@@ -182,13 +184,13 @@ function createBroker({ config, ciba, agent, cluster, caData = null, log = conso
             return fail('error', `TokenRequest failed: ${err.message}`);
         }
 
-        log.log?.(`[kube-access] ${pod.metadata.name} ${id}: ${access} approved by ${approval.sub} `
-            + `(${(approval.amr || []).join(',')}, jti ${approval.jti}) until ${minted.expiresAt}`);
+        log.log?.(`[kube-access] ${pod.metadata.name} ${id}: ${access} approved by ${approval.username} `
+            + `(${(approval.amr || []).join(',')}, auth_req_id ${approval.authReqId}) until ${minted.expiresAt}`);
         return update(ip, id, {
             state: 'approved',
             access,
             expiresAt: minted.expiresAt,
-            approvedBy: approval.sub,
+            approvedBy: approval.username,
             kubeconfig: renderKubeconfig({
                 server: config.server, caData, token: minted.token, access,
             }),

@@ -104,7 +104,7 @@ which is the reason this design replaced the previous single-pod one.
 | `workspace/bootstrap/clone.sh` | Clone/refresh into `/workspace/<branch-slug>` |
 | `shared/claude-config-sync/` | S3 sync CLI, copied into **both** images |
 | `k8s/dashboard.yaml` | SA, Role, RoleBinding, PVC, PriorityClass, ResourceQuotas, Deployment, Service, Ingress |
-| `dashboard/lib/kubeAccess.js` + `lib/ciba.js` | The kubectl-access broker: polls workspace agents for a request, runs authz-proxy's CIBA approval, verifies it, mints a pod-bound token |
+| `dashboard/lib/kubeAccess.js` + `lib/ciba.js` | The kubectl-access broker: polls workspace agents for a request, runs authz-proxy's CIBA approval (via `@authz-proxy/sdk`), verifies it, mints a pod-bound token |
 | `workspace/kube-access.js` + `workspace/bin/berth-kube` | The in-pod half: the agent's `/kube/*` endpoints and the scriptlet that calls them |
 | `k8s/kube-access.yaml` + `k8s/kube-access-intents.example.yaml` | The two ServiceAccounts and what they may do, the dashboard's TokenRequest right, and the authz-proxy intents |
 | `dashboard/.env.example` | Every dashboard setting; a test asserts it matches `lib/config.js` |
@@ -744,12 +744,15 @@ berth-kube rw --ttl 15m --reason "roll back payments-api"
   last and truncated to authz-proxy's 140 characters. A misleading reason can
   only trail the facts. It is pre-sanitised exactly as authz-proxy sanitises it,
   so the hash it signs is the one verified.
-- **Nothing is minted before the approval verifies** (`ciba.js`
-  `verifyApprovalToken()`): RS256 against authz-proxy's JWKS, `iss`
+- **Nothing is minted before the approval verifies** (`ciba.js` `verify()`): RS256 against authz-proxy's JWKS, `iss`
   (`KUBE_ACCESS_ISSUER`, its `NEXTAUTH_URL`), `aud` = our client id, `typ`
   `step-up-approval+jwt`, `exp`, the **intent** (a read approval cannot mint
-  read-write), and the **binding-message hash**. No new dependency: fetch and
-  node:crypto.
+  read-write), and the **binding-message hash**. The CIBA calls and this
+  verification are authz-proxy's own SDK (`@authz-proxy/sdk/backchannel`,
+  from `npm.kieffer.me` via `dashboard/.npmrc`), not a copy: the token format
+  is authz-proxy's to evolve. `ciba.js` only adapts it (denial and expiry as
+  results, network blips retried), and a test holds every binding message to
+  the SDK's `sanitizeBindingMessage()`, which refuses one it would change.
 - **What a token can do is IaC**, `k8s/kube-access.yaml`: `berth-kube-ro` →
   `view` (cluster-wide, no Secrets), `berth-kube-rw` → `cluster-admin`. The
   dashboard only chooses which of the two to mint for. Change a binding there,
@@ -1209,11 +1212,15 @@ CI builds run through the cluster's Tekton pipeline, configured by
 | `registry.kieffer.me/berth/dashboard` | `dashboard/Dockerfile` |
 | `registry.kieffer.me/berth/workspace` | `workspace/Dockerfile` |
 
-Two things about the build that are easy to get wrong:
+Three things about the build that are easy to get wrong:
 
 - **Both builds use the repo root as context** (`context: .`), because each
   `COPY`s `shared/claude-config-sync/`. Neither can be scoped to its own
   subdirectory. `.dockerignore` is what keeps that context small.
+- **The dashboard build needs `npm.kieffer.me`.** `@authz-proxy/sdk` is a
+  hard dependency (anonymous reads, scoped by `dashboard/.npmrc`), so an
+  unreachable registry fails the dashboard build. The workspace image only
+  installs Ralph from it, best-effort.
 - **`shared/**` appears in both `paths` filters**, so a change to
   `claude-config-sync` rebuilds both images — it ships inside each.
 

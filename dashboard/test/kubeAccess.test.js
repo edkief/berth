@@ -11,7 +11,7 @@ process.env.NAMESPACE = 'dev';
 const {
     createBroker, bindingMessage, clampTtl, renderKubeconfig,
 } = require('../lib/kubeAccess');
-const { BINDING_MESSAGE_MAX } = require('../lib/ciba');
+const { BINDING_MESSAGE_MAX, sanitizeBindingMessage } = require('../lib/ciba');
 
 const TTL = { ttlMin: 600, ttlDefault: 900, ttlMax: 1800 };
 const CONFIG = {
@@ -51,6 +51,16 @@ test('a long or hostile reason is cut, never the head', () => {
     assert.doesNotMatch(m, /[\u0000-\u001f‪-‮]|\s{2,}|^\s|\s$/);
 });
 
+test('every binding message is one the SDK will send unchanged', () => {
+    const reasons = ['', 'plain', ' padded  ', 'tab\there', 'bidi\u202eflip', 'zero\u200bwidth', '\u00e9'.repeat(200), '\ufeffbom'];
+    for (const access of ['ro', 'rw']) {
+        for (const reason of reasons) {
+            const m = bindingMessage({ access, ttlSeconds: 900, repo: 'e/r', branch: 'feat/x\ty', reason });
+            assert.strictEqual(sanitizeBindingMessage(m), m, JSON.stringify(m));
+        }
+    }
+});
+
 test('the kubeconfig carries the token, CA and a context named for the level', () => {
     const doc = JSON.parse(renderKubeconfig({ server: 'https://k', caData: 'Q0E=', token: 't0k', access: 'ro' }));
     assert.strictEqual(doc['current-context'], 'berth-ro');
@@ -71,7 +81,7 @@ function pod(over = {}) {
 }
 
 function harness({ request = { id: 'req-12345678', state: 'queued', access: 'rw', ttlSeconds: 1200, reason: 'debug' },
-    result = { status: 'approved', approvalToken: 'tok' }, verify = async () => ({ sub: 'alice', jti: 'j', amr: ['push'] }),
+    result = { status: 'approved', approvalToken: 'tok' }, verify = async () => ({ username: 'alice', authReqId: 'r1', amr: ['push'] }),
     pods = [pod()], current = pods[0], requestApproval } = {}) {
     const updates = [];
     const minted = [];
