@@ -261,7 +261,7 @@ USER ubuntu
 
 # Agent + bootstrap scripts. No API server here any more: session management
 # lives in the dashboard image, and this pod only runs one workspace.
-COPY --chown=ubuntu:ubuntu workspace/agent.js /home/ubuntu/agent/agent.js
+COPY --chown=ubuntu:ubuntu workspace/agent.js workspace/kube-access.js /home/ubuntu/agent/
 COPY --chown=ubuntu:ubuntu workspace/bootstrap/ /home/ubuntu/bootstrap/
 RUN chmod +x /home/ubuntu/bootstrap/*.sh
 
@@ -304,7 +304,8 @@ RUN curl -fsSL -o /tmp/rclone.zip https://downloads.rclone.org/rclone-current-li
 COPY shared/claude-config-sync/claude-config-sync /usr/local/bin/claude-config-sync
 COPY workspace/supervisord.conf /etc/supervisor/conf.d/berth.conf
 COPY workspace/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/claude-config-sync
+COPY workspace/bin/berth-kube /usr/local/bin/berth-kube
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/claude-config-sync /usr/local/bin/berth-kube
 
 USER ubuntu
 WORKDIR /workspace
