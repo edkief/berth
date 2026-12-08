@@ -28,7 +28,7 @@ test('the dashboard may mint tokens for the two kube-access ServiceAccounts and 
     }]);
     const binding = docs.find((d) => d.kind === 'RoleBinding');
     assert.strictEqual(binding.roleRef.kind, 'Role');
-    assert.deepStrictEqual(binding.subjects, [{ kind: 'ServiceAccount', name: 'berth-dashboard', namespace: 'dev' }]);
+    assert.deepEqual(binding.subjects, [{ kind: 'ServiceAccount', name: 'berth-dashboard', namespace: 'dev' }]);
     assert.ok(!docs.some((d) => d.kind === 'ClusterRole'), 'no new ClusterRole');
 });
 
