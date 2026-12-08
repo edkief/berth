@@ -1,0 +1,229 @@
+'use strict';
+
+// The kube-access broker: a request queued in a workspace's agent becomes an
+// authz-proxy approval, and only a verified approval becomes a token.
+
+const test = require('node:test');
+const assert = require('node:assert');
+
+process.env.NAMESPACE = 'dev';
+
+const {
+    createBroker, bindingMessage, clampTtl, renderKubeconfig,
+} = require('../lib/kubeAccess');
+const { BINDING_MESSAGE_MAX } = require('../lib/ciba');
+
+const TTL = { ttlMin: 600, ttlDefault: 900, ttlMax: 1800 };
+const CONFIG = {
+    ...TTL,
+    loginHint: 'alice',
+    intents: { ro: 'berth-kube-read', rw: 'berth-kube-admin' },
+    serviceAccounts: { ro: 'berth-kube-ro', rw: 'berth-kube-rw' },
+    server: 'https://kubernetes.default.svc',
+    pollMs: 3000,
+};
+
+test('clampTtl keeps a grant between 10 and 30 minutes', () => {
+    assert.strictEqual(clampTtl(undefined, TTL), 900);
+    assert.strictEqual(clampTtl('nope', TTL), 900);
+    assert.strictEqual(clampTtl(0, TTL), 900);
+    assert.strictEqual(clampTtl(60, TTL), 600);
+    assert.strictEqual(clampTtl(1200, TTL), 1200);
+    assert.strictEqual(clampTtl(86400, TTL), 1800);
+});
+
+test('the binding message leads with level, duration and workspace', () => {
+    const m = bindingMessage({ access: 'rw', ttlSeconds: 900, repo: 'edkief/berth', branch: 'main', reason: 'roll back api' });
+    assert.strictEqual(m, 'Berth kubectl READ-WRITE (cluster-admin) 15m · edkief/berth@main · roll back api');
+    const ro = bindingMessage({ access: 'ro', ttlSeconds: 1800, repo: 'e/r', branch: 'b' });
+    assert.strictEqual(ro, 'Berth kubectl read-only (view) 30m · e/r@b');
+});
+
+test('a long or hostile reason is cut, never the head', () => {
+    const m = bindingMessage({
+        access: 'rw', ttlSeconds: 600, repo: 'e/r', branch: 'main',
+        reason: `just‮read\nonly ${'x'.repeat(300)}`,
+    });
+    assert.ok([...m].length <= BINDING_MESSAGE_MAX);
+    assert.ok(m.startsWith('Berth kubectl READ-WRITE (cluster-admin) 10m · e/r@main · just read only '));
+    // Already in authz-proxy's sanitised form: no control or bidi characters,
+    // single spaces, trimmed -- so its hash is the one we verify.
+    assert.doesNotMatch(m, /[\u0000-\u001f‪-‮]|\s{2,}|^\s|\s$/);
+});
+
+test('the kubeconfig carries the token, CA and a context named for the level', () => {
+    const doc = JSON.parse(renderKubeconfig({ server: 'https://k', caData: 'Q0E=', token: 't0k', access: 'ro' }));
+    assert.strictEqual(doc['current-context'], 'berth-ro');
+    assert.strictEqual(doc.users[0].user.token, 't0k');
+    assert.strictEqual(doc.clusters[0].cluster['certificate-authority-data'], 'Q0E=');
+    assert.strictEqual(doc.contexts[0].context.namespace, 'default');
+});
+
+function pod(over = {}) {
+    return {
+        metadata: {
+            name: 'berth-ws-r-0badf00d', uid: 'uid-1',
+            annotations: { 'berth.kieffer.me/repo-full-name': 'e/r', 'berth.kieffer.me/branch': 'main' },
+            ...over.metadata,
+        },
+        status: { phase: 'Running', podIP: '10.0.0.5', ...over.status },
+    };
+}
+
+function harness({ request = { id: 'req-12345678', state: 'queued', access: 'rw', ttlSeconds: 1200, reason: 'debug' },
+    result = { status: 'approved', approvalToken: 'tok' }, verify = async () => ({ sub: 'alice', jti: 'j', amr: ['push'] }),
+    pods = [pod()], current = pods[0], requestApproval } = {}) {
+    const updates = [];
+    const minted = [];
+    const cibaCalls = [];
+    let req = request;
+    const broker = createBroker({
+        config: CONFIG,
+        caData: 'Q0E=',
+        log: { log() {}, warn() {} },
+        ciba: {
+            requestApproval: requestApproval || (async (a) => {
+                cibaCalls.push(a);
+                return { authReqId: 'r1', expiresIn: 120, interval: 5, matchCode: '42', approvalUri: 'https://a/x' };
+            }),
+            waitForApproval: async () => result,
+            verify,
+        },
+        agent: {
+            get: async () => ({ status: 200, body: req }),
+            post: async (ip, path, body) => {
+                updates.push({ ip, path, body });
+                req = { ...req, state: body.state };
+                return { status: 200, body: {} };
+            },
+        },
+        cluster: {
+            listPods: async () => pods,
+            getPod: async () => current,
+            mintToken: async (sa, o) => { minted.push({ sa, ...o }); return { token: 'kube-tok', expiresAt: '2030-01-01T00:20:00.000Z' }; },
+        },
+    });
+    async function run() {
+        await broker.tick();
+        await Promise.all(broker.active.values());
+    }
+    return { broker, run, updates, minted, cibaCalls };
+}
+
+test('an approved request mints a pod-bound token and hands over a kubeconfig', async () => {
+    const h = harness();
+    await h.run();
+    assert.strictEqual(h.cibaCalls[0].intent, 'berth-kube-admin');
+    assert.strictEqual(h.cibaCalls[0].loginHint, 'alice');
+    assert.deepStrictEqual(h.updates.map((u) => u.body.state), ['pending', 'approved']);
+    assert.strictEqual(h.updates[0].body.matchCode, '42');
+    assert.strictEqual(h.updates[0].path, '/kube/request/update');
+    assert.deepStrictEqual(h.minted, [{
+        sa: 'berth-kube-rw', expirationSeconds: 1200, pod: { name: 'berth-ws-r-0badf00d', uid: 'uid-1' },
+    }]);
+    const done = h.updates[1].body;
+    assert.strictEqual(done.id, 'req-12345678');
+    assert.strictEqual(JSON.parse(done.kubeconfig).users[0].user.token, 'kube-tok');
+    assert.strictEqual(done.expiresAt, '2030-01-01T00:20:00.000Z');
+});
+
+test('a read-only request uses the read intent and the view ServiceAccount', async () => {
+    const h = harness({ request: { id: 'req-12345678', state: 'queued', access: 'ro' } });
+    await h.run();
+    assert.strictEqual(h.cibaCalls[0].intent, 'berth-kube-read');
+    assert.strictEqual(h.minted[0].sa, 'berth-kube-ro');
+    assert.strictEqual(h.minted[0].expirationSeconds, 900);
+});
+
+test('denied and expired requests mint nothing and say why', async () => {
+    for (const status of ['denied', 'expired']) {
+        const h = harness({ result: { status, error: `was ${status}` } });
+        await h.run();
+        assert.deepStrictEqual(h.updates.map((u) => u.body.state), ['pending', status]);
+        assert.strictEqual(h.minted.length, 0);
+    }
+});
+
+test('an approval that fails verification mints nothing', async () => {
+    const h = harness({ verify: async () => { throw new Error('approval is for intent berth-kube-read'); } });
+    await h.run();
+    assert.strictEqual(h.minted.length, 0);
+    assert.strictEqual(h.updates.at(-1).body.state, 'error');
+    assert.match(h.updates.at(-1).body.message, /did not verify/);
+});
+
+test('a pod replaced while waiting gets nothing', async () => {
+    const h = harness({ current: pod({ metadata: { uid: 'uid-2' } }) });
+    await h.run();
+    assert.strictEqual(h.minted.length, 0);
+    assert.deepStrictEqual(h.updates.map((u) => u.body.state), ['pending']);
+});
+
+test('an authz-proxy refusal is reported to the pod', async () => {
+    const h = harness({ requestApproval: async () => { throw new Error('unauthorized_client'); } });
+    await h.run();
+    assert.deepStrictEqual(h.updates.map((u) => u.body.state), ['error']);
+    assert.match(h.updates[0].body.message, /unauthorized_client/);
+});
+
+test('an unknown access level never reaches authz-proxy', async () => {
+    const h = harness({ request: { id: 'req-12345678', state: 'queued', access: 'admin' } });
+    await h.run();
+    assert.strictEqual(h.cibaCalls.length, 0);
+    assert.strictEqual(h.updates[0].body.state, 'error');
+});
+
+test('a request is handled once, even if the pod still reports it queued', async () => {
+    const h = harness();
+    // The agent never moves off `queued` (its updates are lost).
+    const stuck = { status: 200, body: { id: 'req-12345678', state: 'queued', access: 'ro' } };
+    const broker = createBroker({
+        config: CONFIG, log: { log() {}, warn() {} },
+        ciba: { requestApproval: async (a) => { h.cibaCalls.push(a); return { authReqId: 'r', interval: 5, expiresIn: 60 }; },
+            waitForApproval: async () => ({ status: 'expired' }), verify: async () => ({}) },
+        agent: { get: async () => stuck, post: async () => null },
+        cluster: { listPods: async () => [pod()], getPod: async () => pod(), mintToken: async () => ({}) },
+    });
+    await broker.tick();
+    await broker.tick();                       // while the first is in flight
+    await Promise.all(broker.active.values());
+    await broker.tick();                       // after it finished
+    assert.strictEqual(h.cibaCalls.length, 1);
+});
+
+test('pods not running, terminating, without an IP, or with nothing queued are skipped', async () => {
+    const h = harness({
+        pods: [
+            pod({ status: { phase: 'Pending' } }),
+            pod({ status: { podIP: undefined } }),
+            pod({ metadata: { deletionTimestamp: '2030-01-01T00:00:00Z' } }),
+        ],
+    });
+    await h.run();
+    assert.strictEqual(h.cibaCalls.length, 0);
+    const idle = harness({ request: { id: 'req-12345678', state: 'approved', access: 'ro' } });
+    await idle.run();
+    assert.strictEqual(idle.cibaCalls.length, 0);
+    const odd = harness({ request: { id: '../x', state: 'queued', access: 'ro' } });
+    await odd.run();
+    assert.strictEqual(odd.cibaCalls.length, 0);
+});
+
+test('the workspace pod template carries only the enable flag', () => {
+    const { buildWorkspacePodManifest } = require('../lib/podTemplate');
+    const args = {
+        id: 'berth-ws-x-0badf00d', key: 'k', repoUrl: 'git@github.com:e/r.git', repoFullName: 'e/r',
+        branch: 'main', baseBranch: 'main', sessionName: 'r-main', pvcName: 'p',
+    };
+    const on = buildWorkspacePodManifest({ ...args, kubeAccess: { enabled: true } });
+    const off = buildWorkspacePodManifest({ ...args, kubeAccess: { enabled: false } });
+    const names = (m) => m.spec.containers[0].env.map((e) => e.name);
+    assert.ok(names(on).includes('KUBE_ACCESS_ENABLE'));
+    assert.ok(!names(off).includes('KUBE_ACCESS_ENABLE'));
+    for (const m of [on, off]) {
+        assert.strictEqual(m.spec.automountServiceAccountToken, false);
+        assert.ok(!m.spec.serviceAccountName, 'a workspace must never run as a kube-access ServiceAccount');
+        assert.ok(!JSON.stringify(m).includes('berth-kube-'), 'no kube-access ServiceAccount in the pod spec');
+        assert.ok(!names(m).some((n) => /KUBE_ACCESS_(CLIENT|AUTHZ)/.test(n)), 'no authz-proxy client in the pod');
+    }
+});

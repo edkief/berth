@@ -69,6 +69,16 @@ test('dashboard/.env.example defaults match the code defaults', () => {
         MAX_WORKSPACES: cfg.maxWorkspaces,
         RALPH_UI_PORT: cfg.ralph.uiPort,
         CODE_ENABLE: cfg.code.enabled ? 1 : 0,
+        KUBE_ACCESS_AUTHZ_URL: cfg.kubeAccess.authzUrl,
+        KUBE_ACCESS_LOGIN_HINT: cfg.kubeAccess.loginHint,
+        KUBE_ACCESS_INTENT_RO: cfg.kubeAccess.intents.ro,
+        KUBE_ACCESS_INTENT_RW: cfg.kubeAccess.intents.rw,
+        KUBE_ACCESS_SA_RO: cfg.kubeAccess.serviceAccounts.ro,
+        KUBE_ACCESS_SA_RW: cfg.kubeAccess.serviceAccounts.rw,
+        KUBE_ACCESS_TTL_DEFAULT: cfg.kubeAccess.ttlDefault,
+        KUBE_ACCESS_TTL_MAX: cfg.kubeAccess.ttlMax,
+        KUBE_ACCESS_POLL_MS: cfg.kubeAccess.pollMs,
+        KUBE_ACCESS_SERVER: cfg.kubeAccess.server,
         EDITOR_URL: cfg.editorUrl,
         SESSIONS_CACHE_MS: cfg.sessionsCacheMs,
         PVC_CACHE_MS: cfg.pvcCacheMs,
@@ -104,6 +114,7 @@ test('workspace/.env.example documents every var the pod template injects', () =
         // Opt-in, so enable it here: its variables are part of the contract too.
         ralph: { enabled: true, uiPort: 4280 },
         code: { enabled: true },
+        kubeAccess: { enabled: true },
     });
 
     const injected = manifest.spec.containers[0].env.map((e) => e.name);
@@ -126,7 +137,7 @@ test('workspace/.env.example documents every var k8s/editor.yaml sets', () => {
 test('.env.example files carry no real secrets', () => {
     for (const f of ['dashboard/.env.example', 'workspace/.env.example']) {
         const documented = parseEnvFile(path.join(ROOT, f));
-        for (const key of ['S3_SECRET_ACCESS_KEY', 'S3_ACCESS_KEY_ID', 'GITHUB_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN']) {
+        for (const key of ['S3_SECRET_ACCESS_KEY', 'S3_ACCESS_KEY_ID', 'GITHUB_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'KUBE_ACCESS_CLIENT_SECRET']) {
             const value = documented.get(key);
             if (value === undefined) continue;
             assert.equal(value, '', `${f}: ${key} must be left empty`);

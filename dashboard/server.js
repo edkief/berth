@@ -17,6 +17,8 @@ const tokenCheck = require('./lib/tokenCheck');
 const tokenRefresh = require('./lib/tokenRefresh');
 const resourceProfiles = require('./lib/resourceProfiles');
 const editor = require('./lib/editor');
+const kubeAccess = require('./lib/kubeAccess');
+const { createCibaClient } = require('./lib/ciba');
 const { ValidationError, validateRepoFullName } = require('./lib/validate');
 const { isWorkspaceId } = require('./lib/naming');
 
@@ -295,6 +297,11 @@ app.get('/api/info', asyncRoute(async (req, res) => {
         metricsAvailable: await metrics.isAvailable(),
         maxWorkspaces: cfg.maxWorkspaces,
         configPushPolicy: cfg.configPushPolicy,
+        // Whether `berth-kube` works in new workspaces, and for how long a
+        // grant may last. Never the authz-proxy client or its secret.
+        kubeAccess: cfg.kubeAccess.enabled
+            ? { enabled: true, ttlDefault: cfg.kubeAccess.ttlDefault, ttlMax: cfg.kubeAccess.ttlMax }
+            : { enabled: false },
         defaults: {
             cpuLimitMillicores: sessions.parseCpuLimit(cfg.workspaceResources.limits.cpu),
             memLimitMiB: sessions.parseMemLimit(cfg.workspaceResources.limits.memory),
@@ -619,6 +626,27 @@ server.on('upgrade', async (req, socket, head) => {
 
 tokenCheck.start();
 tokenRefresh.start();
+
+if (cfg.kubeAccess.enabled) {
+    const ka = cfg.kubeAccess;
+    kubeAccess.createBroker({
+        config: ka,
+        ciba: createCibaClient({
+            baseUrl: ka.authzUrl, issuer: ka.issuer, clientId: ka.clientId, clientSecret: ka.clientSecret,
+        }),
+        agent: {
+            get: (ip, p) => agent.agentGet(ip, p),
+            post: (ip, p, body) => agent.agentPostJson(ip, p, body),
+        },
+        cluster: {
+            listPods: k8s.listWorkspacePods,
+            getPod: k8s.getPod,
+            mintToken: k8s.createServiceAccountToken,
+        },
+        caData: kubeAccess.readCaData(),
+    }).start();
+    console.log(`[dashboard] kube access brokered through ${ka.authzUrl} for ${ka.loginHint}`);
+}
 
 server.listen(cfg.port, () => {
     console.log(`[dashboard] listening on ${cfg.port}, namespace=${cfg.namespace}, ` +

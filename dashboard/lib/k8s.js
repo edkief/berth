@@ -158,9 +158,33 @@ async function latestWarning(podName) {
     }
 }
 
+/**
+ * A short-lived token for one of the kube-access ServiceAccounts, bound to the
+ * workspace Pod that asked: the apiserver rejects it once that pod (by uid) is
+ * gone, so deleting a workspace revokes its grant early.
+ */
+async function createServiceAccountToken(name, { expirationSeconds, pod }) {
+    const res = await core.createNamespacedServiceAccountToken({
+        name,
+        namespace: cfg.namespace,
+        body: {
+            apiVersion: 'authentication.k8s.io/v1',
+            kind: 'TokenRequest',
+            spec: {
+                expirationSeconds,
+                boundObjectRef: { apiVersion: 'v1', kind: 'Pod', name: pod.name, uid: pod.uid },
+            },
+        },
+    });
+    return {
+        token: res.status.token,
+        expiresAt: new Date(res.status.expirationTimestamp).toISOString(),
+    };
+}
+
 module.exports = {
     kc, core, customObjects, TtlCache,
     isNotFound, isAlreadyExists, statusCode, apiMessage,
     listWorkspacePods, getPod, createPod, deletePod, waitForPodGone,
-    readPodLogs, latestWarning, workspaceSelector,
+    readPodLogs, latestWarning, workspaceSelector, createServiceAccountToken,
 };
