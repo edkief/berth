@@ -227,3 +227,14 @@ test('the workspace pod template carries only the enable flag', () => {
         assert.ok(!names(m).some((n) => /KUBE_ACCESS_(CLIENT|AUTHZ)/.test(n)), 'no authz-proxy client in the pod');
     }
 });
+
+test('the card shows a live grant only while it lasts', () => {
+    const { kubeGrant } = require('../lib/sessions');
+    const now = Date.parse('2030-01-01T00:00:00Z');
+    assert.deepStrictEqual(kubeGrant({ kube: { access: 'rw', expiresAt: '2030-01-01T00:15:00Z' } }, now),
+        { access: 'rw', expiresAt: '2030-01-01T00:15:00.000Z' });
+    assert.strictEqual(kubeGrant({ kube: { access: 'rw', expiresAt: '2029-12-31T23:59:00Z' } }, now), null);
+    assert.strictEqual(kubeGrant({ kube: { access: '<b>', expiresAt: '2030-01-01T00:15:00Z' } }, now), null);
+    assert.strictEqual(kubeGrant({ kube: { access: 'ro', expiresAt: 'soon' } }, now), null);
+    assert.strictEqual(kubeGrant(null, now), null);
+});

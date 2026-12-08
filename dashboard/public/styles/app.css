@@ -93,6 +93,8 @@ h3 { font-size: 16px; }
 .status--failed, .status--dead { color: var(--red); background: var(--red-soft); }
 .session-meta { display: flex; flex-wrap: wrap; gap: .3rem .9rem; margin-top: 5px; color: var(--muted); font: 12px var(--mono); }
 .branch { color: var(--accent-bright); }
+.kube-grant { display: inline-block; margin-left: .4rem; padding: 0 .4rem; border-radius: 999px; font-size: 12px; color: var(--yellow); background: var(--yellow-soft); }
+.kube-grant--rw { color: var(--red); background: var(--red-soft); }
 .session-message { margin-top: .65rem; color: var(--muted); font-size: 13px; }
 .session-message:empty { display: none; }
 .session-side { display: grid; grid-template-columns: auto 230px; align-items: center; justify-items: end; gap: .75rem .8rem; }
