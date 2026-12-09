@@ -122,6 +122,12 @@ spec:
             # turns it off at the next restart.
             - name: HERDR_ENABLE
               value: "1"
+            # kubectl access (berth-kube, approved in authz-proxy; see AGENTS.md
+            # "kubectl access"): "1" lets the dashboard broker a short-lived,
+            # pod-bound token into this editor. Needs the dashboard configured
+            # for it, and the agent port open to it (networkpolicy.yaml).
+            - name: KUBE_ACCESS_ENABLE
+              value: "0"
             # The herdr terminal's ttyd bakes this into its JS: it must be the
             # dashboard's route to it (EDITOR_TTY_BASE in dashboard/lib/editor.js).
             - name: TTY_BASE_PATH

@@ -44,8 +44,10 @@ spec:
 #                        token the ingress injects: from anywhere else it
 #                        would answer 401, but nothing else needs to reach it)
 #   7681 herdr ttyd   <- the dashboard only, which proxies /editor-tty/
-#   7682 agent        <- nobody: kubelet probes come from the node, which this
-#                        cluster's CNI admits, as for the workspace policy above
+#   7682 agent        <- the dashboard only, for kubectl access (it polls
+#                        /kube/request and hands over the credential); kubelet
+#                        probes come from the node, which this cluster's CNI
+#                        admits, as for the workspace policy above
 # Apply this before editor.yaml.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -78,3 +80,5 @@ spec:
       ports:
         - protocol: TCP
           port: 7681
+        - protocol: TCP
+          port: 7682
