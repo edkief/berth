@@ -198,6 +198,7 @@ function createBroker({ config, ciba, agent, cluster, caData = null, log = conso
         try {
             minted = await cluster.mintToken(config.serviceAccounts[access], {
                 expirationSeconds: ttlSeconds,
+                access,
                 pod: { name: pod.metadata.name, uid: pod.metadata.uid },
             });
         } catch (err) {

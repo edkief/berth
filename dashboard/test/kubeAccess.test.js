@@ -132,7 +132,7 @@ test('an approved request mints a pod-bound token and hands over a kubeconfig', 
     assert.strictEqual(h.updates[0].body.matchCode, '42');
     assert.strictEqual(h.updates[0].path, '/kube/request/update');
     assert.deepStrictEqual(h.minted, [{
-        sa: 'berth-kube-rw', expirationSeconds: 1200, pod: { name: 'berth-ws-r-0badf00d', uid: 'uid-1' },
+        sa: 'berth-kube-rw', expirationSeconds: 1200, access: 'rw', pod: { name: 'berth-ws-r-0badf00d', uid: 'uid-1' },
     }]);
     const done = h.updates[1].body;
     assert.strictEqual(done.id, 'req-12345678');

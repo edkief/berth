@@ -41,7 +41,7 @@ if (tokenRefreshLeadMs !== configuredLeadMs) {
 }
 
 // kubectl access for workspaces, approved per request through authz-proxy's
-// backchannel (CIBA) and minted as a pod-bound ServiceAccount token. A token
+// backchannel (CIBA) and minted as a ServiceAccount token that dies with the pod. A token
 // lives 10 to 30 minutes: 600 s is TokenRequest's own minimum, and 30 min is a
 // hard cap that KUBE_ACCESS_TTL_MAX may lower but never raise.
 const KUBE_TTL_MIN = 600;
@@ -62,8 +62,8 @@ const kubeAccess = {
         ro: env('KUBE_ACCESS_INTENT_RO', 'berth-kube-read'),
         rw: env('KUBE_ACCESS_INTENT_RW', 'berth-kube-admin'),
     },
-    // In the dashboard's namespace (k8s/kube-access.yaml): a pod-bound token
-    // must be bound to an object in its ServiceAccount's namespace.
+    // In the dashboard's namespace (k8s/kube-access.yaml): a token
+    // is bound to a pod-owned Secret, which must be in its ServiceAccount's namespace.
     serviceAccounts: {
         ro: env('KUBE_ACCESS_SA_RO', 'berth-kube-ro'),
         rw: env('KUBE_ACCESS_SA_RW', 'berth-kube-rw'),

@@ -104,7 +104,7 @@ which is the reason this design replaced the previous single-pod one.
 | `workspace/bootstrap/clone.sh` | Clone/refresh into `/workspace/<branch-slug>` |
 | `shared/claude-config-sync/` | S3 sync CLI, copied into **both** images |
 | `k8s/dashboard.yaml` | SA, Role, RoleBinding, PVC, PriorityClass, ResourceQuotas, Deployment, Service, Ingress |
-| `dashboard/lib/kubeAccess.js` + `lib/ciba.js` | The kubectl-access broker: polls workspace agents for a request, runs authz-proxy's CIBA approval (via `@authz-proxy/sdk`), verifies it, mints a pod-bound token |
+| `dashboard/lib/kubeAccess.js` + `lib/ciba.js` | The kubectl-access broker: polls workspace agents for a request, runs authz-proxy's CIBA approval (via `@authz-proxy/sdk`), verifies it, mints a token that dies with the pod |
 | `workspace/kube-access.js` + `workspace/bin/berth-kube` | The in-pod half: the agent's `/kube/*` endpoints and the scriptlet that calls them |
 | `k8s/kube-access.yaml` + `k8s/kube-access-intents.example.yaml` | The two ServiceAccounts and what they may do, the dashboard's TokenRequest right, and the authz-proxy intents |
 | `dashboard/.env.example` | Every dashboard setting; a test asserts it matches `lib/config.js` |
@@ -730,15 +730,26 @@ berth-kube rw --ttl 15m --reason "roll back payments-api"
   → agent: pending + match code              (berth-kube prints it)
     … you approve: push / pending-approvals panel / passkey link …
   ← authz-proxy /api/auth/token → approval JWT, verified
-  → TokenRequest berth-kube-rw, bound to the Pod, 10–30 min
+  → Secret berth-kube-grant-*, owned by the Pod
+  → TokenRequest berth-kube-rw, bound to that Secret, 10–30 min
   → agent: approved + kubeconfig             (~/.kube/config, 0600)
 ```
 
 - **Pull, not push.** The dashboard polls each running workspace's agent; the
   workspace never calls the dashboard. No new network path into the dashboard,
   and no pod to authenticate: the requester is the pod that was polled, and the
-  token is bound to that pod's uid. A pod replaced while the approval was
+  token dies with that pod (below). A pod replaced while the approval was
   pending gets nothing.
+- **Bound to a Secret the pod owns, not to the pod.** The apiserver refuses
+  to bind a token to a Pod running as another ServiceAccount (*cannot bind
+  token for serviceaccount … to pod running with different serviceaccount
+  name*), and a workspace runs as none of the kube-access ones. So each grant
+  creates an empty Secret, `berth-kube-grant-*` (label
+  `app=berth-kube-grant`), with an ownerReference to the requesting pod's
+  uid, and binds the token to it (`grantSecretManifest()`,
+  `tokenRequestBody()` in `k8s.js`). Deleting the pod garbage-collects the
+  Secret, which invalidates the token; deleting the Secret revokes one grant
+  early. The Secret holds nothing, and lingers until its pod goes.
 - **The dashboard writes the binding message**, not the pod: level and TTL
   first, then `repo@branch` from the pod's annotations, then the agent's reason,
   last and truncated to authz-proxy's 140 characters. A misleading reason can
@@ -759,15 +770,16 @@ berth-kube rw --ttl 15m --reason "roll back payments-api"
   never in code.
 - **Lifetime: 10 to 30 minutes.** 600 s is TokenRequest's minimum; 1800 s is a
   hard cap in `config.js` that `KUBE_ACCESS_TTL_MAX` can lower but not raise.
-  Default 15 min. Early revocation is deleting the pod (the token is bound to
-  it); there is no revoke button.
-- **The ServiceAccounts live in `dev`**, because a bound object must be in its
-  ServiceAccount's namespace. So anything that may create pods in `dev` could
+  Default 15 min. Early revocation is deleting its `berth-kube-grant-*`
+  Secret, or the pod; there is no revoke button.
+- **The ServiceAccounts live in `dev`**, because a token's bound object (the
+  grant Secret, owned by a pod in `dev`) must be in its ServiceAccount's
+  namespace. So anything that may create pods in `dev` could
   run as `berth-kube-rw`. Today that is only the dashboard; a test asserts the
   workspace pod template never names either SA, and keeps `automount` off.
 - **Accepted risk: the dashboard can mint cluster-admin.** Its one new right is
   a namespaced Role, `create` on `serviceaccounts/token` for exactly those two
-  names, but the approval check is in the dashboard's code, not the apiserver.
+  names (and `create` on Secrets, for the grants), but the approval check is in the dashboard's code, not the apiserver.
   A compromised dashboard reaches past `dev`. That is why the whole feature is
   opt-in (apply `kube-access.yaml`, create the Secret), and why the CIBA
   client is backchannel-only: its secret can start approvals, never sign anyone
@@ -795,7 +807,7 @@ berth-kube rw --ttl 15m --reason "roll back payments-api"
   request. A workspace gets it from the dashboard; the editor from
   `editor.yaml` (`"0"` here, the deployment sets `"1"`), with its agent port
   open to the dashboard. The approval names it `editor` in place of
-  `repo@branch`, and the token is bound to the editor pod's uid, so a
+  `repo@branch`, and the grant Secret is owned by the editor pod, so a
   rescheduled editor asks again. Its live grant shows beside the header's
   Editor link (`editorKube()` in `lib/editor.js`, in `/api/editor` as `kube`),
   as a workspace's shows on its card. Agent-mode pods are not the
@@ -1149,7 +1161,9 @@ ingress auth middleware.
 
 With kubectl access applied (`k8s/kube-access.yaml`), the dashboard also holds
 a second namespaced Role: `create` on `serviceaccounts/token`, limited by
-`resourceNames` to `berth-kube-ro` and `berth-kube-rw`. Those two are bound
+`resourceNames` to `berth-kube-ro` and `berth-kube-rw`, and `create` on
+Secrets (each token is bound to one, owned by the requesting pod; `create`
+cannot be narrowed by name, and adds little to `create pods`). Those two are bound
 cluster-wide (`view`, `cluster-admin`): the ClusterRoleBindings are theirs,
 never the dashboard's. See *kubectl access*.
 

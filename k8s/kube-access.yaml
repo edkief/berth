@@ -9,9 +9,9 @@
 #   berth-kube-ro  -> view (cluster-wide; no Secrets)
 #   berth-kube-rw  -> cluster-admin
 #
-# The ServiceAccounts live in the dashboard's namespace because the token is
-# bound to the requesting workspace Pod, and a bound object must be in the
-# ServiceAccount's namespace. The cost: anything that may create pods in `dev`
+# The ServiceAccounts live in the dashboard's namespace because each token is
+# bound to a Secret owned by the requesting Pod, and a bound object must be in
+# the ServiceAccount's namespace. The cost: anything that may create pods in `dev`
 # could run one as berth-kube-rw. Today that is the dashboard alone, which
 # already holds the mint right below; keep it that way.
 #
@@ -60,8 +60,8 @@ subjects:
     name: berth-kube-rw
     namespace: dev
 ---
-# The dashboard's only new right: TokenRequest for exactly these two
-# ServiceAccounts. Still a namespaced Role, never a ClusterRole. It does make
+# The dashboard's new rights: TokenRequest for exactly these two
+# ServiceAccounts, and the Secrets those tokens are bound to. Still a namespaced Role, never a ClusterRole. It does make
 # the dashboard able to mint a cluster-admin token, so a compromised dashboard
 # reaches past `dev`; the approval it checks first is a check in its own code,
 # not in the apiserver. Accepted, and the reason this file is opt-in.
@@ -74,6 +74,14 @@ rules:
   - apiGroups: [""]
     resources: ["serviceaccounts/token"]
     resourceNames: ["berth-kube-ro", "berth-kube-rw"]
+    verbs: ["create"]
+  # Each grant's token is bound to a Secret the dashboard creates, owned by
+  # the requesting Pod (the apiserver will not bind a token to a Pod running
+  # as another ServiceAccount). Create only: the Pod's deletion
+  # garbage-collects it. `create` cannot be narrowed by name; it adds little
+  # to `create pods`, which can already run as any ServiceAccount here.
+  - apiGroups: [""]
+    resources: ["secrets"]
     verbs: ["create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
