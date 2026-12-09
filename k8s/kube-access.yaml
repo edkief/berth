@@ -14,6 +14,12 @@
 # ServiceAccount's namespace. The cost: anything that may create pods in `dev`
 # could run one as berth-kube-rw. Today that is the dashboard alone, which
 # already holds the mint right below; keep it that way.
+#
+# `dev` is this repo's namespace, as in every manifest here. Deployed into
+# another (a kustomization's `namespace:`), change ALL of them, including the
+# ClusterRoleBinding and RoleBinding subjects: a namespace transformer does not
+# reliably rewrite subjects, and a binding naming the wrong namespace denies
+# the TokenRequest or grants nothing.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
