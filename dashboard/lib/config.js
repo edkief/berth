@@ -62,8 +62,8 @@ const kubeAccess = {
         ro: env('KUBE_ACCESS_INTENT_RO', 'berth-kube-read'),
         rw: env('KUBE_ACCESS_INTENT_RW', 'berth-kube-admin'),
     },
-    // In the dashboard's namespace (k8s/kube-access.yaml): a pod-bound token
-    // must be bound to an object in its ServiceAccount's namespace.
+    // In the dashboard's namespace (k8s/kube-access.yaml): a token
+    // is bound to a pod-owned Secret, which must be in its ServiceAccount's namespace.
     serviceAccounts: {
         ro: env('KUBE_ACCESS_SA_RO', 'berth-kube-ro'),
         rw: env('KUBE_ACCESS_SA_RW', 'berth-kube-rw'),

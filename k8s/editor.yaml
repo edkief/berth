@@ -124,7 +124,7 @@ spec:
               value: "1"
             # kubectl access (berth-kube, approved in authz-proxy; see AGENTS.md
             # "kubectl access"): "1" lets the dashboard broker a short-lived,
-            # pod-bound token into this editor. Needs the dashboard configured
+            # token into this editor, dying with its pod. Needs the dashboard configured
             # for it, and the agent port open to it (networkpolicy.yaml).
             - name: KUBE_ACCESS_ENABLE
               value: "0"

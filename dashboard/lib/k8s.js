@@ -172,18 +172,50 @@ async function latestWarning(podName) {
  * workspace Pod that asked: the apiserver rejects it once that pod (by uid) is
  * gone, so deleting a workspace revokes its grant early.
  */
-async function createServiceAccountToken(name, { expirationSeconds, pod }) {
+/**
+ * Pure: the Secret a grant's token is bound to. The apiserver refuses to bind
+ * a token to a Pod that runs as another ServiceAccount, and a workspace runs
+ * as none of the kube-access ones, so the token is bound to this instead: a
+ * Secret owned by the requesting Pod. Deleting the Pod garbage-collects the
+ * Secret, which invalidates the token -- the same "dies with the pod" as a
+ * Pod binding -- and deleting the Secret by hand revokes it early.
+ */
+function grantSecretManifest({ pod, access, serviceAccount }) {
+    return {
+        apiVersion: 'v1',
+        kind: 'Secret',
+        type: 'Opaque',
+        metadata: {
+            generateName: 'berth-kube-grant-',
+            namespace: cfg.namespace,
+            labels: { app: 'berth-kube-grant', 'berth.kieffer.me/access': access },
+            annotations: { 'berth.kieffer.me/pod': pod.name, 'berth.kieffer.me/service-account': serviceAccount },
+            ownerReferences: [{ apiVersion: 'v1', kind: 'Pod', name: pod.name, uid: pod.uid }],
+        },
+    };
+}
+
+/** Pure: the TokenRequest, bound to the grant's Secret. */
+function tokenRequestBody({ expirationSeconds, secret }) {
+    return {
+        apiVersion: 'authentication.k8s.io/v1',
+        kind: 'TokenRequest',
+        spec: {
+            expirationSeconds,
+            boundObjectRef: { apiVersion: 'v1', kind: 'Secret', name: secret.metadata.name, uid: secret.metadata.uid },
+        },
+    };
+}
+
+async function createServiceAccountToken(name, { expirationSeconds, pod, access }) {
+    const secret = await core.createNamespacedSecret({
+        namespace: cfg.namespace,
+        body: grantSecretManifest({ pod, access, serviceAccount: name }),
+    });
     const res = await core.createNamespacedServiceAccountToken({
         name,
         namespace: cfg.namespace,
-        body: {
-            apiVersion: 'authentication.k8s.io/v1',
-            kind: 'TokenRequest',
-            spec: {
-                expirationSeconds,
-                boundObjectRef: { apiVersion: 'v1', kind: 'Pod', name: pod.name, uid: pod.uid },
-            },
-        },
+        body: tokenRequestBody({ expirationSeconds, secret }),
     });
     return {
         token: res.status.token,
@@ -195,5 +227,5 @@ module.exports = {
     kc, core, customObjects, TtlCache,
     isNotFound, isAlreadyExists, statusCode, apiMessage,
     listWorkspacePods, listKubeAccessPods, getPod, createPod, deletePod, waitForPodGone,
-    readPodLogs, latestWarning, workspaceSelector, createServiceAccountToken,
+    readPodLogs, latestWarning, workspaceSelector, createServiceAccountToken, grantSecretManifest, tokenRequestBody,
 };
