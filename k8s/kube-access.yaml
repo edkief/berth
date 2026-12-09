@@ -1,0 +1,91 @@
+# kubectl access for workspaces, approved per request (see AGENTS.md,
+# "kubectl access"). Opt-in: apply this, create the berth-kube-access Secret
+# (k8s/secrets.example.yaml) and the authz-proxy intents
+# (k8s/kube-access-intents.example.yaml), then restart the dashboard.
+#
+# What a workspace can do with an approved token is decided HERE, by the two
+# bindings below -- the dashboard only picks which ServiceAccount to mint for.
+#
+#   berth-kube-ro  -> view (cluster-wide; no Secrets)
+#   berth-kube-rw  -> cluster-admin
+#
+# The ServiceAccounts live in the dashboard's namespace because the token is
+# bound to the requesting workspace Pod, and a bound object must be in the
+# ServiceAccount's namespace. The cost: anything that may create pods in `dev`
+# could run one as berth-kube-rw. Today that is the dashboard alone, which
+# already holds the mint right below; keep it that way.
+#
+# `dev` is this repo's namespace, as in every manifest here. Deployed into
+# another (a kustomization's `namespace:`), change ALL of them, including the
+# ClusterRoleBinding and RoleBinding subjects: a namespace transformer does not
+# reliably rewrite subjects, and a binding naming the wrong namespace denies
+# the TokenRequest or grants nothing.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: berth-kube-ro
+  namespace: dev
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: berth-kube-rw
+  namespace: dev
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: berth-kube-ro
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view
+subjects:
+  - kind: ServiceAccount
+    name: berth-kube-ro
+    namespace: dev
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: berth-kube-rw
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: ServiceAccount
+    name: berth-kube-rw
+    namespace: dev
+---
+# The dashboard's only new right: TokenRequest for exactly these two
+# ServiceAccounts. Still a namespaced Role, never a ClusterRole. It does make
+# the dashboard able to mint a cluster-admin token, so a compromised dashboard
+# reaches past `dev`; the approval it checks first is a check in its own code,
+# not in the apiserver. Accepted, and the reason this file is opt-in.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: berth-dashboard-kube-access
+  namespace: dev
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    resourceNames: ["berth-kube-ro", "berth-kube-rw"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: berth-dashboard-kube-access
+  namespace: dev
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: berth-dashboard-kube-access
+subjects:
+  - kind: ServiceAccount
+    name: berth-dashboard
+    namespace: dev

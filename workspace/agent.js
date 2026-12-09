@@ -21,12 +21,17 @@
  * checkout is set up for it, and what supervisord says about its daemon.
  *
  *   POST /ralph/start  start the supervised `ralph daemon` (202)
+ *
+ * With KUBE_ACCESS_ENABLE set, /kube/* carries `berth-kube`'s request for an
+ * approved kubectl credential (see kube-access.js), and /healthz reports a
+ * live grant as `kube: {access, expiresAt}`.
  */
 
 const http = require('http');
 const fs = require('fs');
 const { join } = require('path');
 const { execFileSync, execFile } = require('child_process');
+const { createKubeAccess } = require('./kube-access');
 
 const PORT = Number(process.env.AGENT_PORT || 7682);
 // Bootstrap state lives in a uid-1000-owned dir on the container layer:
@@ -75,6 +80,12 @@ let tokenSyncRunning = false;
 let tokenSyncError = null;
 let lastTokenSync = { at: null, adopted: false, published: false, error: null };
 let claudeUrl = null;
+
+const kubeAccess = createKubeAccess({
+    enabled: process.env.KUBE_ACCESS_ENABLE === '1',
+    // The first entry of a KUBECONFIG list, where kubectl writes too.
+    kubeconfigPath: (process.env.KUBECONFIG || '').split(':')[0] || `${HOME}/.kube/config`,
+});
 
 // The standalone editor (WORKSPACE_MODE=editor, k8s/editor.yaml) runs this
 // image with no bootstrap `claude remote`. Its readiness gates a real Service,
@@ -748,6 +759,11 @@ function probeRalph(done = () => {}) {
     });
 }
 
+function withKube(result) {
+    const kube = kubeAccess.health();
+    return kube ? { ...result, kube } : result;
+}
+
 function withRalph(result) {
     return RALPH_ENABLED ? { ...result, ralph: { ...ralph, ...ralphSetup } } : result;
 }
@@ -863,7 +879,7 @@ function startServer() {
         if (path === '/healthz') {
             // Throttled and fire-and-forget: the probe answers from local state.
             maintainToken();
-            const h = health();
+            const h = withKube(health());
             return send(res, h.ready ? 200 : 503, withRalph(h));
         }
 
@@ -893,6 +909,8 @@ function startServer() {
         // before a login expires rather than after a session mysteriously dies.
         if (path === '/auth') return send(res, 200, credentials());
 
+        if (kubeAccess.route(req, res, path, send)) return undefined;
+
         send(res, 404, { error: 'not found' });
     }).listen(PORT, '0.0.0.0', () => {
         console.log(`[agent] listening on ${PORT}`);
@@ -901,6 +919,7 @@ function startServer() {
 
 if (require.main === module) {
     startServer();
+    if (process.env.KUBE_ACCESS_ENABLE === '1') setInterval(kubeAccess.sweep, 30_000);
     if (EDITOR_MODE) {
         probeCodeServer();
         setInterval(probeCodeServer, CODE_PROBE_MS);

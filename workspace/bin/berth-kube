@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# berth-kube: ask for short-lived kubectl access from inside a workspace.
+#
+#   berth-kube ro [--ttl 15m] [--reason TEXT] [--no-wait]   read-only (view)
+#   berth-kube rw [--ttl 15m] [--reason TEXT] [--no-wait]   read-write (cluster-admin)
+#   berth-kube status                                       the current request or grant
+#
+# The request is queued with this pod's agent. The Berth dashboard picks it up,
+# has authz-proxy ask you to approve it (pick the match code printed here), and
+# on approval writes a pod-bound token to ~/.kube/config. It expires on its own
+# (10 to 30 minutes), and when this workspace pod is deleted.
+#
+# Exit codes: 0 approved (or status), 1 error, 2 denied, 3 expired unanswered,
+# 4 not enabled for this workspace, 5 a request is already waiting.
+set -euo pipefail
+
+AGENT="http://127.0.0.1:${AGENT_PORT:-7682}"
+POLL_SECONDS=2
+
+usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; }
+die() { echo "berth-kube: $*" >&2; exit 1; }
+
+# "15m", "900s", "900" -> seconds.
+ttl_seconds() {
+    case "$1" in
+        *m) echo $(( ${1%m} * 60 )) ;;
+        *s) echo "${1%s}" ;;
+        *) echo "$1" ;;
+    esac
+}
+
+# curl to the agent; prints the body, and sets HTTP_STATUS.
+call() {
+    local out
+    out="$(curl -sS -w '\n%{http_code}' "$@")" || die "the workspace agent is not answering on $AGENT"
+    HTTP_STATUS="${out##*$'\n'}"
+    BODY="${out%$'\n'*}"
+}
+
+show() {
+    jq -r '
+      if .state == "none" then "no request"
+      else "state:    \(.state)\naccess:   \(.access)" +
+        (if .expiresAt then "\nexpires:  \(.expiresAt)" else "" end) +
+        (if .approvedBy then "\napproved: \(.approvedBy)" else "" end) +
+        (if .message then "\nmessage:  \(.message)" else "" end)
+      end' <<<"$1"
+}
+
+[[ $# -ge 1 ]] || { usage; exit 1; }
+cmd="$1"; shift
+
+case "$cmd" in
+    -h|--help|help) usage; exit 0 ;;
+    status)
+        call "$AGENT/kube/request"
+        [[ $HTTP_STATUS == 404 ]] && { echo "kubectl access is not enabled for this workspace" >&2; exit 4; }
+        show "$BODY"
+        exit 0 ;;
+    ro|rw) access="$cmd" ;;
+    *) usage; exit 1 ;;
+esac
+
+ttl=""; reason=""; wait=1
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --ttl) [[ $# -ge 2 ]] || die "--ttl needs a value"; ttl="$(ttl_seconds "$2")"; shift 2 ;;
+        --reason) [[ $# -ge 2 ]] || die "--reason needs a value"; reason="$2"; shift 2 ;;
+        --no-wait) wait=0; shift ;;
+        *) die "unknown option $1" ;;
+    esac
+done
+[[ -z $ttl || $ttl =~ ^[0-9]+$ ]] || die "--ttl must be like 15m, 900s or 900"
+
+body="$(jq -nc --arg a "$access" --arg r "$reason" --arg t "$ttl" \
+    '{access: $a, reason: $r} + (if $t == "" then {} else {ttlSeconds: ($t | tonumber)} end)')"
+call -X POST -H 'content-type: application/json' --data "$body" "$AGENT/kube/request"
+case "$HTTP_STATUS" in
+    202) ;;
+    404) echo "kubectl access is not enabled for this workspace (the dashboard has no KUBE_ACCESS_* configured, or this pod predates it)" >&2; exit 4 ;;
+    409) echo "a request is already waiting for approval:" >&2; show "$(jq -c '.request' <<<"$BODY")" >&2; exit 5 ;;
+    *) die "$(jq -r '.error // "request refused"' <<<"$BODY" 2>/dev/null || echo "agent answered $HTTP_STATUS")" ;;
+esac
+id="$(jq -r .id <<<"$BODY")"
+echo "Requested $access kubectl access; waiting for the dashboard to send it for approval…"
+[[ $wait == 1 ]] || exit 0
+
+shown=0
+while sleep "$POLL_SECONDS"; do
+    call "$AGENT/kube/request"
+    [[ $HTTP_STATUS == 200 ]] || die "agent answered $HTTP_STATUS"
+    [[ "$(jq -r .id <<<"$BODY")" == "$id" ]] || die "the request was replaced by another one"
+    state="$(jq -r .state <<<"$BODY")"
+    case "$state" in
+        queued) ;;
+        pending)
+            if [[ $shown == 0 ]]; then
+                shown=1
+                echo
+                echo "  Approve in authz-proxy:  $(jq -r '.bindingMessage // "-"' <<<"$BODY")"
+                echo "  Match code:              $(jq -r '.matchCode // "-"' <<<"$BODY")"
+                uri="$(jq -r '.approvalUri // empty' <<<"$BODY")"
+                [[ -n $uri ]] && echo "  Or with a passkey:       $uri"
+                echo
+                echo "Waiting for your answer…"
+            fi ;;
+        approved)
+            echo "Approved by $(jq -r '.approvedBy // "?"' <<<"$BODY"): kubectl $access access until $(jq -r .expiresAt <<<"$BODY")."
+            echo "kubectl, helm and k9s now use context berth-$access (~/.kube/config)."
+            exit 0 ;;
+        denied) echo "Denied: $(jq -r '.message // "denied"' <<<"$BODY")" >&2; exit 2 ;;
+        expired) echo "Expired: $(jq -r '.message // "no answer in time"' <<<"$BODY")" >&2; exit 3 ;;
+        *) die "$(jq -r '.message // "failed"' <<<"$BODY")" ;;
+    esac
+done

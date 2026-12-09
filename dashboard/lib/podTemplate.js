@@ -48,7 +48,7 @@ function buildWorkspacePodManifest({
     id, key, repoUrl, repoFullName, branch, baseBranch,
     newBranch = null, sessionName, pvcName, resetHard = false,
     resourceProfile = 'default', resources = cfg.workspaceResources,
-    ralph = cfg.ralph, files = cfg.files, code = cfg.code,
+    ralph = cfg.ralph, files = cfg.files, code = cfg.code, kubeAccess = cfg.kubeAccess,
 }) {
     const branchSlug = slug(branch, 40);
 
@@ -131,6 +131,10 @@ function buildWorkspacePodManifest({
                     // Read by workspace/bootstrap/code-server.sh; absent, the
                     // supervised editor exits at once and nothing listens.
                     ...(code.enabled ? [{ name: 'CODE_ENABLE', value: '1' }] : []),
+                    // Turns on the agent's /kube/request endpoints, which
+                    // `berth-kube` calls. Only a flag: the pod never holds the
+                    // authz-proxy client, and gets a token only once approved.
+                    ...(kubeAccess.enabled ? [{ name: 'KUBE_ACCESS_ENABLE', value: '1' }] : []),
                     { name: 'CLAUDE_CODE_VERSION', value: cfg.claudeCodeVersion },
                     { name: 'OPENCODE_VERSION', value: cfg.opencodeVersion },
                     { name: 'PI_VERSION', value: cfg.piVersion },

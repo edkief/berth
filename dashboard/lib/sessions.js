@@ -165,6 +165,7 @@ function describePod(pod, { agentHealth = null, warning = null } = {}) {
         claudeUrl: validClaudeUrl(agentHealth?.claudeUrl),
         ralphUrl: ralphAvailable(pod) ? `/ralph/${pod.metadata.name}/` : null,
         ralph: ralphAvailable(pod) ? ralphState(agentHealth) : null,
+        kube: kubeGrant(agentHealth),
         filesUrl: filesAvailable(pod) ? `/files/${pod.metadata.name}/` : null,
         codeUrl: codeAvailable(pod) ? `/code/${pod.metadata.name}/` : null,
         limits: limitsFromPod(pod),
@@ -235,6 +236,19 @@ function ralphState(agentHealth) {
         configured: typeof r.configured === 'boolean' ? r.configured : null,
         daemon: validDaemon(r.daemon),
     };
+}
+
+/**
+ * A live kubectl grant the agent reports (`berth-kube`, approved through
+ * authz-proxy), or null. Shown on the card so a cluster-admin token in a
+ * workspace is never invisible; re-validated like claudeUrl.
+ */
+function kubeGrant(agentHealth, now = Date.now()) {
+    const k = agentHealth?.kube;
+    if (!k || !['ro', 'rw'].includes(k.access)) return null;
+    const expires = Date.parse(k.expiresAt);
+    if (!Number.isFinite(expires) || expires <= now) return null;
+    return { access: k.access, expiresAt: new Date(expires).toISOString() };
 }
 
 function validClaudeUrl(value) {
@@ -433,7 +447,7 @@ async function restartSession(id) {
 }
 
 module.exports = {
-    deriveStatus, describePod, stageLabel, FATAL_STAGES, describeWithContext, listSessions, getSession,
+    deriveStatus, describePod, stageLabel, kubeGrant, FATAL_STAGES, describeWithContext, listSessions, getSession,
     createSession, deleteSession, restartSession,
     ConflictError, CapacityError, sessionsCache,
     parseCpuLimit, parseMemLimit, ralphAvailable, filesAvailable, codeAvailable,

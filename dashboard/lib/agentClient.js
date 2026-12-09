@@ -14,10 +14,20 @@ function agentPost(ip, path, timeoutMs = 5000) {
     return agentRequest(ip, path, 'POST', timeoutMs);
 }
 
-function agentRequest(ip, path, method, timeoutMs) {
+/** A POST with a JSON body (kube access hands the agent its state and credential). */
+function agentPostJson(ip, path, body, timeoutMs = 5000) {
+    return agentRequest(ip, path, 'POST', timeoutMs, body);
+}
+
+function agentRequest(ip, path, method, timeoutMs, json) {
     return new Promise((resolve) => {
+        const payload = json === undefined ? null : JSON.stringify(json);
+        const headers = payload === null ? {} : {
+            'content-type': 'application/json',
+            'content-length': Buffer.byteLength(payload),
+        };
         const req = http.request(
-            { host: ip, port: AGENT_PORT, path, method, timeout: timeoutMs },
+            { host: ip, port: AGENT_PORT, path, method, headers, timeout: timeoutMs },
             (res) => {
                 let body = '';
                 res.setEncoding('utf8');
@@ -33,7 +43,7 @@ function agentRequest(ip, path, method, timeoutMs) {
         // The agent is advisory: never let it fail a dashboard request.
         req.on('error', () => resolve(null));
         req.on('timeout', () => { req.destroy(); resolve(null); });
-        req.end();
+        req.end(payload === null ? undefined : payload);
     });
 }
 
@@ -84,4 +94,4 @@ function healthEnvelope({ podIP, probe }) {
     return { available: true, podIP, probeStatus: probe.status, health: probe.body };
 }
 
-module.exports = { agentGet, agentPost, health, disk, healthEnvelope, AGENT_PORT };
+module.exports = { agentGet, agentPost, agentPostJson, health, disk, healthEnvelope, AGENT_PORT };

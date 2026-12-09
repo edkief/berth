@@ -40,6 +40,44 @@ if (tokenRefreshLeadMs !== configuredLeadMs) {
         + `(twice TOKEN_TRIGGER_MS), or the refresh window could be missed entirely`);
 }
 
+// kubectl access for workspaces, approved per request through authz-proxy's
+// backchannel (CIBA) and minted as a pod-bound ServiceAccount token. A token
+// lives 10 to 30 minutes: 600 s is TokenRequest's own minimum, and 30 min is a
+// hard cap that KUBE_ACCESS_TTL_MAX may lower but never raise.
+const KUBE_TTL_MIN = 600;
+const KUBE_TTL_CAP = 1800;
+const kubeTtlMax = Math.min(Math.max(intEnv('KUBE_ACCESS_TTL_MAX', KUBE_TTL_CAP), KUBE_TTL_MIN), KUBE_TTL_CAP);
+const kubeTtlDefault = Math.min(Math.max(intEnv('KUBE_ACCESS_TTL_DEFAULT', 900), KUBE_TTL_MIN), kubeTtlMax);
+const kubeAuthzUrl = env('KUBE_ACCESS_AUTHZ_URL', '');
+const kubeAccess = {
+    authzUrl: kubeAuthzUrl,
+    // The approval token's `iss`: authz-proxy's NEXTAUTH_URL, which is
+    // normally the same URL it is reached at.
+    issuer: env('KUBE_ACCESS_ISSUER', kubeAuthzUrl),
+    clientId: env('KUBE_ACCESS_CLIENT_ID', ''),
+    clientSecret: env('KUBE_ACCESS_CLIENT_SECRET', ''),
+    // The authz-proxy username asked to approve every request.
+    loginHint: env('KUBE_ACCESS_LOGIN_HINT', ''),
+    intents: {
+        ro: env('KUBE_ACCESS_INTENT_RO', 'berth-kube-read'),
+        rw: env('KUBE_ACCESS_INTENT_RW', 'berth-kube-admin'),
+    },
+    // In the dashboard's namespace (k8s/kube-access.yaml): a pod-bound token
+    // must be bound to an object in its ServiceAccount's namespace.
+    serviceAccounts: {
+        ro: env('KUBE_ACCESS_SA_RO', 'berth-kube-ro'),
+        rw: env('KUBE_ACCESS_SA_RW', 'berth-kube-rw'),
+    },
+    ttlMin: KUBE_TTL_MIN,
+    ttlDefault: kubeTtlDefault,
+    ttlMax: kubeTtlMax,
+    pollMs: intEnv('KUBE_ACCESS_POLL_MS', 3000),
+    // What a workspace's kubeconfig points at.
+    server: env('KUBE_ACCESS_SERVER', 'https://kubernetes.default.svc'),
+};
+kubeAccess.enabled = Boolean(kubeAccess.authzUrl && kubeAccess.clientId
+    && kubeAccess.clientSecret && kubeAccess.loginHint);
+
 const PUSH_POLICIES = ['any', 'dashboard', 'additive'];
 const configPushPolicy = env('CONFIG_PUSH_POLICY', 'any');
 if (!PUSH_POLICIES.includes(configPushPolicy)) {
@@ -96,6 +134,8 @@ module.exports = {
     code: {
         enabled: boolEnv('CODE_ENABLE', false),
     },
+
+    kubeAccess,
 
     // The standalone editor (k8s/editor.yaml), linked from the header with a
     // status dot. Empty hides the link; the dashboard never manages it.
