@@ -2,6 +2,9 @@
 
 const { core } = require('./k8s');
 const cfg = require('./config');
+const { agentGet } = require('./agentClient');
+const { kubeAccessPod } = require('./kubeAccess');
+const { kubeGrant } = require('./sessions');
 
 /**
  * The standalone editor (k8s/editor.yaml) as the dashboard sees it: a link, a
@@ -53,6 +56,21 @@ function editorTerminal(pods) {
     });
 }
 
+/**
+ * A live kubectl grant in the editor, from its agent's /healthz, or null.
+ * Asked only of a running pod started with KUBE_ACCESS_ENABLE: any other
+ * editor's agent port is closed to the dashboard, and a probe would only wait
+ * out its timeout. Shown beside the Editor link, as the card shows a
+ * workspace's, so a cluster-admin token there is never invisible.
+ */
+async function editorKube(pods, get = agentGet) {
+    const pod = (pods || []).find((p) => !p.metadata?.deletionTimestamp
+        && p.status?.phase === 'Running' && p.status?.podIP && kubeAccessPod(p));
+    if (!pod) return null;
+    const res = await get(pod.status.podIP, '/healthz').catch(() => null);
+    return kubeGrant(res?.body);
+}
+
 async function getEditor() {
     if (!cfg.editorUrl) return { url: null };
     try {
@@ -64,6 +82,7 @@ async function getEditor() {
             url: cfg.editorUrl,
             status: editorStatus(res.items),
             terminalUrl: editorTerminal(res.items) ? EDITOR_TERMINAL_URL : null,
+            kube: await editorKube(res.items),
         };
     } catch {
         // Still a link worth showing; the dot just cannot say.
@@ -72,6 +91,6 @@ async function getEditor() {
 }
 
 module.exports = {
-    editorStatus, editorTerminal, getEditor,
+    editorStatus, editorTerminal, editorKube, getEditor,
     EDITOR_TTY_BASE, EDITOR_TTY_PORT, EDITOR_TERMINAL_URL, EDITOR_SERVICE,
 };

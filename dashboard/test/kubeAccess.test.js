@@ -270,3 +270,16 @@ test('the card shows a live grant only while it lasts', () => {
     assert.strictEqual(kubeGrant({ kube: { access: 'ro', expiresAt: 'soon' } }, now), null);
     assert.strictEqual(kubeGrant(null, now), null);
 });
+
+test('the header asks the editor for a grant only when it was started with kube access', async () => {
+    const { editorKube } = require('../lib/editor');
+    const asked = [];
+    const expiresAt = new Date(Date.now() + 600_000).toISOString();
+    const get = async (ip, path) => { asked.push(`${ip}${path}`); return { status: 200, body: { kube: { access: 'rw', expiresAt } } }; };
+    assert.strictEqual(await editorKube([editorPod({ spec: { containers: [{ name: 'workspace' }] } })], get), null);
+    assert.strictEqual(await editorKube([editorPod({ metadata: { deletionTimestamp: 'x' } })], get), null);
+    assert.deepStrictEqual(asked, [], 'no probe of an editor without kube access');
+    assert.deepStrictEqual(await editorKube([editorPod()], get), { access: 'rw', expiresAt });
+    assert.deepStrictEqual(asked, ['10.0.0.5/healthz']);
+    assert.strictEqual(await editorKube([editorPod()], async () => null), null);
+});
