@@ -33,6 +33,7 @@ const ACCESS_LABEL = { ro: 'read-only (view)', rw: 'READ-WRITE (cluster-admin)' 
 const SA_CA_PATH = '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt';
 const ANN_REPO = 'berth.kieffer.me/repo-full-name';
 const ANN_BRANCH = 'berth.kieffer.me/branch';
+const EDITOR_LABEL = 'berth-editor';
 // A request id is ours to echo back, never to interpret: keep it boring.
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
@@ -66,12 +67,34 @@ function clampTtl(requested, { ttlMin, ttlDefault, ttlMax }) {
  * The result is already in authz-proxy's sanitised form, so the hash we
  * verify matches the one it signs.
  */
-function bindingMessage({ access, ttlSeconds, repo, branch, reason }) {
+function bindingMessage({ access, ttlSeconds, repo, branch, place, reason }) {
     const minutes = Math.round(ttlSeconds / 60);
-    const where = clean(`${repo || '?'}@${branch || '?'}`);
+    const where = clean(place || `${repo || '?'}@${branch || '?'}`);
     const head = truncate(clean(`Berth kubectl ${ACCESS_LABEL[access]} ${minutes}m · ${where}`), BINDING_MESSAGE_MAX);
     const why = clean(reason);
     return why ? truncate(`${head} · ${why}`, BINDING_MESSAGE_MAX) : head;
+}
+
+/**
+ * Pure: was this pod started with kube access on? Read from its spec, like
+ * editorTerminal(), so the broker polls only pods whose agent will answer:
+ * a workspace that predates the feature, or an editor left without it (whose
+ * agent port the NetworkPolicy may not even open), costs no request.
+ */
+function kubeAccessPod(pod) {
+    const c = (pod?.spec?.containers || []).find((x) => x.name === 'workspace');
+    return (c?.env || []).some((e) => e.name === 'KUBE_ACCESS_ENABLE' && e.value === '1');
+}
+
+/**
+ * Pure: where the request comes from, as the approval names it. A workspace
+ * is its repo@branch, from its annotations; the standalone editor has none,
+ * so it is named as itself.
+ */
+function podPlace(pod, editorLabel = EDITOR_LABEL) {
+    if (pod?.metadata?.labels?.app === editorLabel) return 'editor';
+    const ann = pod?.metadata?.annotations || {};
+    return `${ann[ANN_REPO] || '?'}@${ann[ANN_BRANCH] || '?'}`;
 }
 
 /** A kubeconfig, as JSON (which kubectl reads as YAML). */
@@ -130,10 +153,7 @@ function createBroker({ config, ciba, agent, cluster, caData = null, log = conso
         if (!ACCESS.includes(req.access)) return fail('error', `unknown access level ${req.access}`);
         const access = req.access;
         const ttlSeconds = clampTtl(req.ttlSeconds, config);
-        const ann = pod.metadata.annotations || {};
-        const message = bindingMessage({
-            access, ttlSeconds, repo: ann[ANN_REPO], branch: ann[ANN_BRANCH], reason: req.reason,
-        });
+        const message = bindingMessage({ access, ttlSeconds, place: podPlace(pod), reason: req.reason });
         const intent = config.intents[access];
 
         let started;
@@ -210,6 +230,7 @@ function createBroker({ config, ciba, agent, cluster, caData = null, log = conso
             const ip = pod.status?.podIP;
             const uid = pod.metadata?.uid;
             if (!ip || !uid || pod.status?.phase !== 'Running' || pod.metadata.deletionTimestamp) return;
+            if (!kubeAccessPod(pod)) return;
             const res = await agent.get(ip, '/kube/request');
             const req = res && res.status === 200 ? res.body : null;
             if (!req || req.state !== 'queued' || !REQUEST_ID.test(String(req.id))) return;
@@ -239,5 +260,5 @@ function createBroker({ config, ciba, agent, cluster, caData = null, log = conso
 }
 
 module.exports = {
-    createBroker, bindingMessage, clampTtl, renderKubeconfig, readCaData, ACCESS,
+    createBroker, bindingMessage, clampTtl, renderKubeconfig, readCaData, kubeAccessPod, podPlace, ACCESS,
 };

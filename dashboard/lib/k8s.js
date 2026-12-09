@@ -97,6 +97,15 @@ async function listWorkspacePods() {
     return res.items || [];
 }
 
+/** Pods kube access serves: every workspace, and the standalone editor. */
+async function listKubeAccessPods() {
+    const res = await core.listNamespacedPod({
+        namespace: cfg.namespace,
+        labelSelector: `app in (${cfg.labels.app},${cfg.labels.editor})`,
+    });
+    return res.items || [];
+}
+
 async function getPod(name) {
     try {
         return await core.readNamespacedPod({ name, namespace: cfg.namespace });
@@ -185,6 +194,6 @@ async function createServiceAccountToken(name, { expirationSeconds, pod }) {
 module.exports = {
     kc, core, customObjects, TtlCache,
     isNotFound, isAlreadyExists, statusCode, apiMessage,
-    listWorkspacePods, getPod, createPod, deletePod, waitForPodGone,
+    listWorkspacePods, listKubeAccessPods, getPod, createPod, deletePod, waitForPodGone,
     readPodLogs, latestWarning, workspaceSelector, createServiceAccountToken,
 };

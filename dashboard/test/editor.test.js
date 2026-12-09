@@ -147,7 +147,7 @@ test('getEditor: no EDITOR_URL means no link, and no cluster call', async () => 
     } finally { cfg.editorUrl = saved; }
 });
 
-test('k8s/networkpolicy.yaml: the editor admits code-server and Ovis from Traefik, ttyd from the dashboard, nothing else', () => {
+test('k8s/networkpolicy.yaml: the editor admits code-server and Ovis from Traefik, ttyd and the agent from the dashboard, nothing else', () => {
     const policy = manifests('networkpolicy.yaml').find((d) => d.metadata.name === 'berth-editor-ingress');
     assert.ok(policy, 'berth-editor-ingress is missing');
     assert.deepEqual(policy.spec.podSelector, { matchLabels: { app: 'berth-editor' } });
@@ -163,7 +163,7 @@ test('k8s/networkpolicy.yaml: the editor admits code-server and Ovis from Traefi
             }],
             ports: [7686, 7317],
         },
-        { from: [{ podSelector: { matchLabels: { app: 'berth-dashboard' } } }], ports: [7681] },
+        { from: [{ podSelector: { matchLabels: { app: 'berth-dashboard' } } }], ports: [7681, 7682] },
     ]);
 
     // The ports it guards are the ones editor.yaml declares.

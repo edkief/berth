@@ -474,9 +474,9 @@ volume.
 - **Its NetworkPolicy** (`berth-editor-ingress` in `k8s/networkpolicy.yaml`)
   is what stops a pod inside the cluster — a workspace's agent, say — from
   reaching those unauthenticated ports past the ingress: 7686 only from k3s's
-  Traefik (`kube-system`, `app.kubernetes.io/name=traefik`), 7681 only from
-  the dashboard, the agent from nobody (kubelet probes come from the node,
-  which the CNI admits, as for workspaces). Apply it before `editor.yaml`. #13
+  Traefik (`kube-system`, `app.kubernetes.io/name=traefik`), 7681 and the
+  agent (7682, for kubectl access) only from the dashboard (kubelet probes
+  come from the node, which the CNI admits, as for workspaces). Apply it before `editor.yaml`. #13
   shipped without one; this reverses that.
 - `k8s/editor.yaml` env is part of the pod contract: every variable it sets
   must be in `workspace/.env.example`, and a test fails on drift.
@@ -788,8 +788,18 @@ berth-kube rw --ttl 15m --reason "roll back payments-api"
   4 not enabled, 5 a request already waiting, 1 otherwise. `berth-kube status`
   shows the current request. `kubectl`, `helm` and `k9s` are in the image,
   pinned by version and sha256.
-- **Workspace mode only.** The editor's agent port is closed to the dashboard,
-  and agent-mode pods are not the dashboard's.
+- **Workspaces, and the standalone editor if it opts in.** The broker polls
+  `app=berth-workspace` and `app=berth-editor` pods, but only those whose
+  `workspace` container was started with `KUBE_ACCESS_ENABLE=1`
+  (`kubeAccessPod()`), read from the pod spec, so a pod without it costs no
+  request. A workspace gets it from the dashboard; the editor from
+  `editor.yaml` (`"0"` here, the deployment sets `"1"`), with its agent port
+  open to the dashboard. The approval names it `editor` in place of
+  `repo@branch`, and the token is bound to the editor pod's uid, so a
+  rescheduled editor asks again. Its live grant shows beside the header's
+  Editor link (`editorKube()` in `lib/editor.js`, in `/api/editor` as `kube`),
+  as a workspace's shows on its card. Agent-mode pods are not the
+  dashboard's.
 
 Setup: an authz-proxy OIDC client with only the CIBA grant; the intents in
 `k8s/kube-access-intents.example.yaml` (applied where authz-proxy runs), with
@@ -1093,7 +1103,7 @@ narrow TOCTOU window remains.)
 | Method | Path | Notes |
 |---|---|---|
 | `GET` | `/api/info` | Namespace, workspace image, `metricsAvailable`, defaults, `kubeAccess` (enabled, TTLs) |
-| `GET` | `/api/editor` | The standalone editor: `{url, status, terminalUrl}` (`running`/`starting`/`down`/`unknown`; `terminalUrl` is `/terminal/editor/` when it runs herdr, else null), or `{url: null}` without `EDITOR_URL` |
+| `GET` | `/api/editor` | The standalone editor: `{url, status, terminalUrl, kube}` (`running`/`starting`/`down`/`unknown`; `terminalUrl` is `/terminal/editor/` when it runs herdr, else null; `kube` a live kubectl grant, else null), or `{url: null}` without `EDITOR_URL` |
 | `GET` | `/api/repos`, `/api/branches?repo=` | GitHub listing |
 | `GET` | `/api/sessions`, `/api/sessions/:id` | 30 s cache, skipped while anything is unsettled; each session carries `terminalUrl`, `codexUrl`, `filesUrl`, (once discovered) `claudeUrl`, and with Ralph enabled `ralphUrl` + `ralph`; `kube` while a kubectl grant is live |
 | `POST` | `/api/sessions` | **202** / 400 / **409** / 429 |

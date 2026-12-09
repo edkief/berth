@@ -148,7 +148,7 @@ kubectl apply -f k8s/dashboard.yaml \
                -f k8s/networkpolicy.yaml \
                -f k8s/cleanup-cronjob.yaml
 kubectl apply -f k8s/editor.yaml      # optional: the standalone editor (after networkpolicy.yaml)
-kubectl apply -f k8s/kube-access.yaml # optional: approved kubectl access for workspaces (see AGENTS.md)
+kubectl apply -f k8s/kube-access.yaml # optional: approved kubectl access for workspaces and the editor (see AGENTS.md)
 ```
 
 `k8s/dashboard.yaml` also creates the cluster-scoped `berth-workspace`
