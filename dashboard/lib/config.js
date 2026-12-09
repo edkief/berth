@@ -41,7 +41,7 @@ if (tokenRefreshLeadMs !== configuredLeadMs) {
 }
 
 // kubectl access for workspaces, approved per request through authz-proxy's
-// backchannel (CIBA) and minted as a pod-bound ServiceAccount token. A token
+// backchannel (CIBA) and minted as a ServiceAccount token that dies with the pod. A token
 // lives 10 to 30 minutes: 600 s is TokenRequest's own minimum, and 30 min is a
 // hard cap that KUBE_ACCESS_TTL_MAX may lower but never raise.
 const KUBE_TTL_MIN = 600;
