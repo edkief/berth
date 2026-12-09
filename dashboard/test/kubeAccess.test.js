@@ -9,7 +9,7 @@ const assert = require('node:assert');
 process.env.NAMESPACE = 'dev';
 
 const {
-    createBroker, bindingMessage, clampTtl, renderKubeconfig,
+    createBroker, bindingMessage, clampTtl, renderKubeconfig, kubeAccessPod, podPlace,
 } = require('../lib/kubeAccess');
 const { BINDING_MESSAGE_MAX, sanitizeBindingMessage } = require('../lib/ciba');
 
@@ -76,9 +76,12 @@ function pod(over = {}) {
             annotations: { 'berth.kieffer.me/repo-full-name': 'e/r', 'berth.kieffer.me/branch': 'main' },
             ...over.metadata,
         },
+        spec: over.spec || { containers: [{ name: 'workspace', env: [{ name: 'KUBE_ACCESS_ENABLE', value: '1' }] }] },
         status: { phase: 'Running', podIP: '10.0.0.5', ...over.status },
     };
 }
+
+const editorPod = (over = {}) => pod({ ...over, metadata: { name: 'berth-editor-7d9f-abcde', uid: 'uid-e', labels: { app: 'berth-editor' }, annotations: {}, ...over.metadata } });
 
 function harness({ request = { id: 'req-12345678', state: 'queued', access: 'rw', ttlSeconds: 1200, reason: 'debug' },
     result = { status: 'approved', approvalToken: 'tok' }, verify = async () => ({ username: 'alice', authReqId: 'r1', amr: ['push'] }),
@@ -217,6 +220,25 @@ test('pods not running, terminating, without an IP, or with nothing queued are s
     const odd = harness({ request: { id: '../x', state: 'queued', access: 'ro' } });
     await odd.run();
     assert.strictEqual(odd.cibaCalls.length, 0);
+});
+
+test('a pod started without KUBE_ACCESS_ENABLE is never polled', async () => {
+    const h = harness({ pods: [pod({ spec: { containers: [{ name: 'workspace', env: [] }] } }), editorPod({ spec: { containers: [{ name: 'workspace' }] } })] });
+    await h.run();
+    assert.strictEqual(h.cibaCalls.length, 0);
+    assert.ok(!kubeAccessPod(pod({ spec: { containers: [{ name: 'files', env: [{ name: 'KUBE_ACCESS_ENABLE', value: '1' }] }] } })),
+        'only the workspace container\'s flag counts');
+    assert.ok(kubeAccessPod(pod()));
+});
+
+test('the standalone editor is served too, named as itself and bound to its own pod', async () => {
+    const e = editorPod();
+    const h = harness({ pods: [e], current: e });
+    await h.run();
+    assert.match(h.cibaCalls[0].bindingMessage, /^Berth kubectl READ-WRITE \(cluster-admin\) 20m · editor · debug$/);
+    assert.deepStrictEqual(h.minted[0].pod, { name: 'berth-editor-7d9f-abcde', uid: 'uid-e' });
+    assert.strictEqual(podPlace(pod()), 'e/r@main');
+    assert.strictEqual(podPlace(e), 'editor');
 });
 
 test('the workspace pod template carries only the enable flag', () => {

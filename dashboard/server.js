@@ -639,7 +639,7 @@ if (cfg.kubeAccess.enabled) {
             post: (ip, p, body) => agent.agentPostJson(ip, p, body),
         },
         cluster: {
-            listPods: k8s.listWorkspacePods,
+            listPods: k8s.listKubeAccessPods,
             getPod: k8s.getPod,
             mintToken: k8s.createServiceAccountToken,
         },
