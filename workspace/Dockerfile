@@ -37,11 +37,11 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /etc/ssh/ssh_host_*
 
-RUN curl -Lo /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.14.5-bin.zip \
+RUN curl -Lo /tmp/gradle.zip https://services.gradle.org/distributions/gradle-9.9.4-bin.zip \
     && mkdir -p /opt/gradle \
     && unzip /tmp/gradle.zip -d /opt/gradle \
     && rm /tmp/gradle.zip \
-    && ln -s /opt/gradle/gradle-8.14.5/bin/gradle /usr/local/bin/gradle
+    && ln -s /opt/gradle/gradle-9.9.4/bin/gradle /usr/local/bin/gradle
 
 RUN curl -Lo /usr/local/bin/ttyd https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.x86_64 \
     && chmod +x /usr/local/bin/ttyd
@@ -58,7 +58,7 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
 # code-server (browser VS Code), opt-in per dashboard via CODE_ENABLE. The
 # release tarball is self-contained (it bundles its own node), so it neither
 # depends on nor disturbs the nvm toolchain below. Pinned: bump deliberately.
-ARG CODE_SERVER_VERSION=4.141.0
+ARG CODE_SERVER_VERSION=4.150.0
 RUN curl -fsSL -o /tmp/code-server.tar.gz \
         "https://github.com/coder/code-server/releases/download/v${CODE_SERVER_VERSION}/code-server-${CODE_SERVER_VERSION}-linux-amd64.tar.gz" \
     && mkdir -p /opt/code-server \
@@ -78,8 +78,8 @@ RUN curl -fsSL -o /usr/local/bin/herdr \
 # release: releases.herdr.dev serves a per-target tarball whose sha256 is in
 # /core/<version>/manifest.json, checked here. Pinned: bump both together.
 # `hc` is the name its docs and app use.
-ARG HERDR_CORE_VERSION=0.1.21
-ARG HERDR_CORE_SHA256=78424755c10a40dde38a0bdb55c20ac19706e9ae05ed68fc2acf1fcff0d941c1
+ARG HERDR_CORE_VERSION=0.1.23
+ARG HERDR_CORE_SHA256=c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d
 RUN curl -fsSL -o /tmp/herdr-core.tar.gz \
         "https://releases.herdr.dev/core/${HERDR_CORE_VERSION}/herdr-core-linux-x86_64.tar.gz" \
     && echo "${HERDR_CORE_SHA256}  /tmp/herdr-core.tar.gz" | sha256sum -c - \
@@ -93,8 +93,8 @@ RUN curl -fsSL -o /tmp/herdr-core.tar.gz \
 # approved through authz-proxy and the dashboard hands it a short-lived token.
 # Each is pinned by version and sha256, from its upstream checksum file: bump
 # both together.
-ARG KUBECTL_VERSION=1.37.3
-ARG KUBECTL_SHA256=9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c
+ARG KUBECTL_VERSION=1.37.4
+ARG KUBECTL_SHA256=dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8
 ARG HELM_VERSION=4.3.3
 ARG HELM_SHA256=6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
 ARG K9S_VERSION=0.60.0
@@ -119,9 +119,9 @@ RUN curl -fsSL -o /usr/local/bin/kubectl \
 # Rust PTY host (OVIS_PTY_SIDECAR_BIN; without it terminals are mirrored).
 # Checksums are the release's ovis-server.SHA256SUMS. Pinned: bump all four
 # together. Root-owned, so Ovis's in-app updater cannot replace it.
-ARG OVIS_VERSION=0.5.15
-ARG OVIS_SERVER_SHA256=170ce37c04ed68e273ef3364c4c1b2e37eb942f46b3966b26c0b0af5b5785d5f
-ARG OVIS_DIST_SHA256=051fd8d41595570e31086fe5c81316613ae98825881f2f034fd5942b9b19bf57
+ARG OVIS_VERSION=0.5.16
+ARG OVIS_SERVER_SHA256=b139a81474b72d472f0abbbcbb96002b4ecca849f5d9cedc86fbc683bedca74d
+ARG OVIS_DIST_SHA256=71bcb0213111e0cd0278085fadbffc0e5f62c20f305eb03530adcb805c7faccb
 ARG OVIS_PTY_SHA256=8b3e38a6ef522d6146d363a88fb5c2ea92a1f4c9ad9ce4dfe37813192583f7f5
 RUN base="https://github.com/devswha/ovis/releases/download/v${OVIS_VERSION}" \
     && mkdir -p /opt/ovis/dist \
@@ -145,7 +145,7 @@ USER ubuntu
 # Keep the browser client and the app-server it drives reproducible. Put these
 # args immediately before their use so a version bump does not invalidate the
 # expensive OS, Gradle and ttyd layers above it.
-ARG CODEX_CLI_VERSION=0.153.4
+ARG CODEX_CLI_VERSION=0.177.1
 ARG CODEX_APP_VERSION=0.1.91
 # 0.1.87 was republished in place with the --base-path CLI contract. Consume
 # this arg in the install layer so builders cannot reuse the pre-republish
@@ -156,7 +156,7 @@ ARG CODEX_APP_REVISION=2
 # pi (@earendil-works/pi-coding-agent) is Ralph's harness. Ralph accepts
 # only pi >=1.1.0 <2, so it is held to the 1.x line here and by PI_VERSION at
 # boot; the old @mariozechner/pi-coding-agent stops at 0.73.1 and is rejected.
-RUN curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.5/install.sh | bash \
+RUN curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh | bash \
     && test -n "$CODEX_APP_REVISION" \
     && . "$NVM_DIR/nvm.sh" \
     && nvm install 26 \
