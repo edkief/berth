@@ -174,7 +174,10 @@ RUN curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.5/install.sh | b
 # Without it cargo re-resolves every dependency, and binary-install's
 # `zip = "^2.1.3"` no longer resolves at all: every zip 2.x is yanked. A
 # yanked version pinned by a lockfile still installs.
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable \
+# The minimal profile plus rustfmt and clippy: the default profile's only other
+# component is rust-docs, ~930 MB of offline HTML nobody opens in a pod.
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+        | sh -s -- -y --profile minimal --default-toolchain stable -c rustfmt -c clippy \
     && . "$CARGO_HOME/env" \
     && rustup target add wasm32-unknown-unknown \
     && cargo install --locked wasm-pack
