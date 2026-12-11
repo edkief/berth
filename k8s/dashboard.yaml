@@ -184,8 +184,6 @@ spec:
               value: "/home/node/.claude/.dashboard/resource-profiles.json"
             - name: CLAUDE_CODE_VERSION
               value: "latest"
-            - name: OPENCODE_VERSION
-              value: "latest"
             # Ralph accepts only pi 1.x; "1" tracks the newest of it.
             - name: PI_VERSION
               value: "1"

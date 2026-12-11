@@ -114,8 +114,6 @@ spec:
               value: "/workspace/_home/pi"
             - name: CLAUDE_CODE_VERSION
               value: "latest"
-            - name: OPENCODE_VERSION
-              value: "latest"
             - name: PI_VERSION
               value: "1"
             # Background herdr server for agents (attach with `herdr`); "0"
@@ -169,8 +167,8 @@ spec:
               memory: 8Gi
               ephemeral-storage: 12Gi
           volumeMounts:
-            # Clones, plus _home/: code-server (data, extensions), Codex, pi,
-            # OpenCode and claude.json, exactly as on a workspace PVC.
+            # Clones, plus _home/: code-server (data, extensions), Codex, pi
+            # and claude.json, exactly as on a workspace PVC.
             - name: editor
               mountPath: /workspace
             - name: editor

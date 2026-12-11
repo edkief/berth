@@ -124,7 +124,7 @@ function buildWorkspacePodManifest({
                     // supervisord. CODEX_HOME stays on the repo PVC across
                     // pod swaps.
                     { name: 'CODEX_HOME', value: '/workspace/_home/codex' },
-                    // pi (Ralph's other harness) keeps its auth and models.json
+                    // pi (Ralph's harness) keeps its auth and models.json
                     // here, on the PVC, for the same reason.
                     { name: 'PI_CODING_AGENT_DIR', value: '/workspace/_home/pi' },
                     ...ralphEnv(id, ralph),
@@ -136,7 +136,6 @@ function buildWorkspacePodManifest({
                     // authz-proxy client, and gets a token only once approved.
                     ...(kubeAccess.enabled ? [{ name: 'KUBE_ACCESS_ENABLE', value: '1' }] : []),
                     { name: 'CLAUDE_CODE_VERSION', value: cfg.claudeCodeVersion },
-                    { name: 'OPENCODE_VERSION', value: cfg.opencodeVersion },
                     { name: 'PI_VERSION', value: cfg.piVersion },
                     ...(cfg.timezone ? [{ name: 'TZ', value: cfg.timezone }] : []),
                     { name: 'CONFIG_PUSH_POLICY', value: cfg.configPushPolicy },
