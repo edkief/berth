@@ -96,8 +96,7 @@ module.exports = {
     workspaceImage: env('WORKSPACE_IMAGE', 'registry.kieffer.me/berth/workspace:latest'),
     imagePullPolicy: env('WORKSPACE_IMAGE_PULL_POLICY', 'Always'),
     claudeCodeVersion: env('CLAUDE_CODE_VERSION', 'latest'),
-    opencodeVersion: env('OPENCODE_VERSION', 'latest'),
-    // pi, Ralph's other harness. A range by default: Ralph accepts pi 1.x only.
+    // pi, Ralph's harness. A range by default: Ralph accepts pi 1.x only.
     piVersion: env('PI_VERSION', '1'),
     // IANA zone for new workspaces' TZ; empty leaves the image's UTC.
     timezone: env('WORKSPACE_TIMEZONE', ''),

@@ -286,11 +286,13 @@ workspaces started afterwards.
   a timeout so a hung registry cannot hold the workspace at *starting*.
   `/usr/local/bin/ralph` is linked even when the image install failed; it
   dangles until a boot install fills it.
-- **Its harnesses ship in the image**: OpenCode V2 (its default) and pi
-  (`@earendil-works/pi-coding-agent`), both under *Bundled workspace tooling*,
-  with their logins on the PVC so they survive restarts, and `playwright-cli`
-  for pi's browser checks. Without a usable harness the daemon exits 5 and
-  ends `FATAL`.
+- **Its harness ships in the image**: pi
+  (`@earendil-works/pi-coding-agent`, Ralph's default), under *Bundled
+  workspace tooling*, with its login on the PVC so it survives restarts, and
+  `playwright-cli` for its browser checks. Ralph's other harness, OpenCode, is
+  **not** in the image (it was 1.1 GB): a checkout whose `ralph.config.json`
+  sets `"harness": "opencode"` exits 5 and ends `FATAL`, as does any daemon
+  without a usable harness.
 - **supervisord runs the daemon, headless.** `[program:ralph]` is
   `ralph daemon` in the checkout, `autostart=false`, and the agent decides
   when to start it (over supervisord's root-only socket, `sudo -n
@@ -460,7 +462,7 @@ volume.
   not a workspace's 5 min (`CODE_RECONNECT_GRACE` in `editor.yaml` overrides).
 - **Its own volume**, PVC `berth-editor` (50 Gi): clones at the root,
   `_home/` exactly as on a workspace PVC (code-server's data and extensions
-  under `_home/code-server/`, `~/.claude`, Codex, pi, OpenCode).
+  under `_home/code-server/`, `~/.claude`, Codex, pi).
 - **Readiness gates real traffic here**, unlike a workspace's, so in editor
   mode it means only *bootstrap done and code-server answers its `/healthz`*
   (`editorHealth()`, probed on a timer off the request path). `/livez` is
@@ -867,7 +869,6 @@ branch checkout and `_home/`), proxied at `/files/<id>/` and linked as
   _home/claude/             ← mounted at ~/.claude (subPath)
   _home/claude.json         ← ~/.claude.json symlinks here
   _home/codex/              ← CODEX_HOME
-  _home/opencode/{data,config,state}/ ← ~/.local/share|.config|.local/state/opencode symlink here
   _home/pi/                 ← PI_CODING_AGENT_DIR (~/.pi/agent symlinks here)
   _home/herdr/{config,state,home}/ ← editor only, with HERDR_ENABLE
   _home/herdr-core/{state,config}/ ← editor only, with HERDR_CORE_ENABLE
@@ -1277,24 +1278,15 @@ and could lose the race against the connect timeout during bootstrap. That
 binary is linked into `/usr/local/bin`: Claude Code launched from code-server
 or supervisord has no nvm on its PATH and otherwise fails to start the server.
 
-OpenCode V2 is the official `@opencode/cli` package (bins `opencode` and
-`opencode2`) — **not** the unrelated third-party `opencode2` package, and not
-`opencode-ai`, which is still 1.x. It follows the claude-code pattern: the
-Dockerfile installs the newest at build time, and `entrypoint.sh` reinstalls
-`OPENCODE_VERSION` (dashboard setting, default `latest`) on every boot. Its
-postinstall is what puts the real binary in place, so every install needs
-`--allow-scripts=@opencode/cli`. It is a terminal tool only: no supervisord
-program, proxy route or readiness gate (Ralph's daemon starts it as its own
-server).
-
-pi is `@earendil-works/pi-coding-agent` (bin `pi`), Ralph's other harness —
+pi is `@earendil-works/pi-coding-agent` (bin `pi`), Ralph's harness —
 **not** `@mariozechner/pi-coding-agent`, its deprecated predecessor frozen at
 0.73.1, which Ralph rejects. Ralph accepts only `>=1.1.0 <2`, so pi is held to
 the 1.x line rather than `latest`: the Dockerfile installs `@1`, and
 `entrypoint.sh` reinstalls `PI_VERSION` (dashboard setting, default `1`, an npm
 range or version) on every boot unless the installed version equals it. pi
 itself has no install scripts, but two of its dependencies do (`@google/genai`,
-`protobufjs`). Like OpenCode it is a terminal tool.
+`protobufjs`). It is a terminal tool only: no supervisord program, proxy
+route or readiness gate (Ralph's daemon starts it as its own process).
 
 herdr (`herdrdev/herdr`, one static binary pinned by `HERDR_VERSION`) is in
 the image too, but only the standalone editor runs it, and only with
@@ -1302,22 +1294,19 @@ the image too, but only the standalone editor runs it, and only with
 
 **npm 11 runs no install script it was not told to.** A package missing from
 `--allow-scripts` only warns (`install-scripts not yet covered by
-allowScripts`) and installs without it, which for claude-code and OpenCode
-means a placeholder in place of the real binary. Every global install, at build
-and at boot, therefore passes its own allowlist, and the build and boot lists
-must cover the same packages: `@anthropic-ai/claude-code`, `@opencode/cli`,
-and pi's `@google/genai,protobufjs`. Ralph's tree has none.
+allowScripts`) and installs without it, which for claude-code means a
+placeholder in place of the real binary. Every global install, at build and at
+boot, therefore passes its own allowlist, and the build and boot lists must
+cover the same packages: `@anthropic-ai/claude-code` and pi's
+`@google/genai,protobufjs`. Ralph's tree has none.
 
-**Their logins live on the PVC**, like `CODEX_HOME`: `$HOME` is the container
-layer, so otherwise every container restart logged both out and the
-autostarted Ralph daemon failed its next batch. pi moves all of `~/.pi/agent`
-(auth, `models.json`, settings, sessions) with `PI_CODING_AGENT_DIR`, set on
-the pod to `/workspace/_home/pi`. OpenCode has no such variable short of the
-`XDG_*_HOME` ones every tool shares, so `entrypoint.sh`'s `persist_home` links
-its data (`auth.json`, sessions, `opencode.db`), config and state dirs to
-`/workspace/_home/opencode/*`, merging anything already on the container layer
-without overwriting the PVC's. Its cache is re-downloadable and stays put.
-`~/.pi/agent` is linked the same way, for anything that drops the variable.
+**pi's login lives on the PVC**, like `CODEX_HOME`: `$HOME` is the container
+layer, so otherwise every container restart logged it out and the autostarted
+Ralph daemon failed its next batch. pi moves all of `~/.pi/agent` (auth,
+`models.json`, settings, sessions) with `PI_CODING_AGENT_DIR`, set on the pod
+to `/workspace/_home/pi`, and `entrypoint.sh`'s `persist_home` links
+`~/.pi/agent` there too, for anything that drops the variable, merging anything
+already on the container layer without overwriting the PVC's.
 
 `@playwright/cli` (`playwright-cli`) is how Ralph has a **pi** agent check a
 screen, pi having no MCP; `ralph doctor` warns without it. It pins a third
