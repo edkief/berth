@@ -60,16 +60,16 @@ const kubeAccess = {
     loginHint: env('KUBE_ACCESS_LOGIN_HINT', ''),
     intents: {
         view: env('KUBE_ACCESS_INTENT_VIEW', 'berth-kube-read'),
-        exec: env('KUBE_ACCESS_INTENT_EXEC', 'berth-kube-exec'),
         ops: env('KUBE_ACCESS_INTENT_OPS', 'berth-kube-ops'),
+        exec: env('KUBE_ACCESS_INTENT_EXEC', 'berth-kube-exec'),
         admin: env('KUBE_ACCESS_INTENT_ADMIN', 'berth-kube-admin'),
     },
     // In the dashboard's namespace (k8s/kube-access.yaml): a token
     // is bound to a pod-owned Secret, which must be in its ServiceAccount's namespace.
     serviceAccounts: {
         view: env('KUBE_ACCESS_SA_VIEW', 'berth-kube-view'),
-        exec: env('KUBE_ACCESS_SA_EXEC', 'berth-kube-exec'),
         ops: env('KUBE_ACCESS_SA_OPS', 'berth-kube-ops'),
+        exec: env('KUBE_ACCESS_SA_EXEC', 'berth-kube-exec'),
         admin: env('KUBE_ACCESS_SA_ADMIN', 'berth-kube-admin'),
     },
     ttlMin: KUBE_TTL_MIN,

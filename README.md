@@ -232,10 +232,11 @@ error rather than an obvious misconfiguration.
   workspace asks authz-proxy to have you approve it (push, the pending-approvals
   panel with the printed match code, or a passkey link). On approval the
   workspace gets a 10–30 minute token, bound to its pod, in `~/.kube/config`;
-  the card shows it while it lasts. The levels are `view` (read-only), `exec`
-  (plus exec and port-forward, except in protected namespaces), `ops` (plus
-  deleting pods and Jobs, and scaling) and `admin` (`cluster-admin`). Review the
-  protected namespaces in `k8s/kube-access.yaml` for your cluster. `kubectl`,
+  the card shows it while it lasts. The levels are `view` (read-only), `ops`
+  (plus deleting pods and Jobs, and scaling), `exec` (plus exec and port-forward,
+  except in protected namespaces, which `berth-kube status` lists) and `admin`
+  (`cluster-admin`). Review the protected namespaces in `k8s/kube-access.yaml`
+  for your cluster. `kubectl`,
   `helm` and `k9s` are in the image.
 - **Open Claude** appears once the workspace's Claude Remote session has
   actually printed a `claude.ai/code` link in its pane — the card links straight

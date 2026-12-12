@@ -7,6 +7,8 @@
  *   GET  /kube/request         its state (never the credential)
  *   POST /kube/request/update  the dashboard's broker reports progress, and on
  *                              approval hands over the kubeconfig
+ *   POST /kube/info            the broker reports where exec will be refused,
+ *                              which GET /kube/request then carries
  *
  * The workspace never calls out for access: the dashboard polls this agent,
  * runs the authz-proxy approval and mints the token. That keeps the pod with
@@ -23,9 +25,10 @@ const crypto = require('crypto');
 const { join, dirname } = require('path');
 
 // Keep in step with LEVELS in dashboard/lib/kubeAccess.js (a test holds them equal).
-const ACCESS = ['view', 'exec', 'ops', 'admin'];
+const ACCESS = ['view', 'ops', 'exec', 'admin'];
 const IN_FLIGHT = ['queued', 'pending'];
 const FINAL = ['approved', 'denied', 'expired', 'error'];
+const NAMESPACE = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
 const REASON_MAX = 500;
 const BODY_MAX = 64 * 1024;
 // A request nobody picked up (the dashboard is down, or not brokering) or
@@ -120,7 +123,12 @@ function readBody(req, cb) {
  */
 function createKubeAccess({ enabled, kubeconfigPath, now = () => Date.now(), log = console }) {
     let current = null;
+    // Namespaces where the API server refuses exec; null until the broker says.
+    let execDeniedNamespaces = null;
     let written = null;   // the exact kubeconfig text we wrote, for cleanup
+
+    /** The request as callers see it, with where exec will be refused. */
+    const view = () => ({ ...publicView(current, now()), execDeniedNamespaces });
 
     function expireStale() {
         if (current && IN_FLIGHT.includes(current.state) && now() - current.updatedAt > STALE_MS) {
@@ -177,14 +185,14 @@ function createKubeAccess({ enabled, kubeconfigPath, now = () => Date.now(), log
         expireStale();
 
         if (path === '/kube/request' && req.method === 'GET') {
-            send(res, 200, publicView(current, now()));
+            send(res, 200, view());
             return true;
         }
         if (path === '/kube/request' && req.method === 'POST') {
             readBody(req, (err, body) => {
                 if (err) return send(res, 400, { error: err.message });
                 if (current && IN_FLIGHT.includes(current.state)) {
-                    return send(res, 409, { error: 'a request is already waiting for approval', request: publicView(current, now()) });
+                    return send(res, 409, { error: 'a request is already waiting for approval', request: view() });
                 }
                 const v = validateRequest(body);
                 if (v.error) return send(res, 400, { error: v.error });
@@ -193,7 +201,19 @@ function createKubeAccess({ enabled, kubeconfigPath, now = () => Date.now(), log
                     state: 'queued', access: v.access, ttlSeconds: v.ttlSeconds, reason: v.reason,
                     createdAt: now(), updatedAt: now(),
                 };
-                return send(res, 202, publicView(current, now()));
+                return send(res, 202, view());
+            });
+            return true;
+        }
+        if (path === '/kube/info' && req.method === 'POST') {
+            readBody(req, (err, body) => {
+                if (err) return send(res, 400, { error: err.message });
+                const list = body?.execDeniedNamespaces;
+                if (!Array.isArray(list) || !list.every((n) => typeof n === 'string' && NAMESPACE.test(n))) {
+                    return send(res, 400, { error: 'execDeniedNamespaces must be a list of namespaces' });
+                }
+                execDeniedNamespaces = list;
+                return send(res, 200, { execDeniedNamespaces });
             });
             return true;
         }
@@ -213,7 +233,7 @@ function createKubeAccess({ enabled, kubeconfigPath, now = () => Date.now(), log
                 }
                 // The credential lives in the file, not in memory.
                 current = { ...next, kubeconfig: undefined };
-                return send(res, 200, publicView(current, now()));
+                return send(res, 200, view());
             });
             return true;
         }

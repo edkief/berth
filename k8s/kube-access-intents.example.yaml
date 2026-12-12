@@ -31,10 +31,10 @@ spec:
 apiVersion: authz.io/v1
 kind: PrivilegedIntent
 metadata:
-  name: berth-kube-exec
+  name: berth-kube-ops
 spec:
-  displayName: "Berth: kubectl exec into pods"
-  description: "A workspace agent gets a view token that can also exec, attach and port-forward outside the protected namespaces, for up to 30 minutes"
+  displayName: "Berth: kubectl restart and scale"
+  description: "A workspace agent gets a view token that can also delete and evict pods, delete Jobs and scale workloads, for up to 30 minutes"
   idleTtlSeconds: 300
   absoluteTtlSeconds: 300
   maxAuthAgeSeconds: 14400
@@ -44,10 +44,10 @@ spec:
 apiVersion: authz.io/v1
 kind: PrivilegedIntent
 metadata:
-  name: berth-kube-ops
+  name: berth-kube-exec
 spec:
-  displayName: "Berth: kubectl restart and scale"
-  description: "A workspace agent gets a view token that can also delete and evict pods, delete Jobs and scale workloads, for up to 30 minutes"
+  displayName: "Berth: kubectl exec, restart and scale"
+  description: "A workspace agent gets the restart-and-scale token, which can also exec, attach and port-forward outside the protected namespaces, for up to 30 minutes"
   idleTtlSeconds: 300
   absoluteTtlSeconds: 300
   maxAuthAgeSeconds: 14400

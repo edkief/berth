@@ -10,7 +10,7 @@ process.env.NAMESPACE = 'dev';
 
 const {
     createBroker, bindingMessage, clampTtl, renderKubeconfig, kubeAccessPod, podPlace,
-    normalizeAccess, LEVELS,
+    normalizeAccess, execDeniedNamespaces, LEVELS,
 } = require('../lib/kubeAccess');
 const { BINDING_MESSAGE_MAX, sanitizeBindingMessage } = require('../lib/ciba');
 
@@ -86,7 +86,7 @@ const editorPod = (over = {}) => pod({ ...over, metadata: { name: 'berth-editor-
 
 function harness({ request = { id: 'req-12345678', state: 'queued', access: 'admin', ttlSeconds: 1200, reason: 'debug' },
     result = { status: 'approved', approvalToken: 'tok' }, verify = async () => ({ username: 'alice', authReqId: 'r1', amr: ['push'] }),
-    pods = [pod()], current = pods[0], requestApproval } = {}) {
+    pods = [pod()], current = pods[0], requestApproval, execList = null } = {}) {
     const updates = [];
     const minted = [];
     const cibaCalls = [];
@@ -114,6 +114,7 @@ function harness({ request = { id: 'req-12345678', state: 'queued', access: 'adm
         cluster: {
             listPods: async () => pods,
             getPod: async () => current,
+            execProtected: async () => { if (!execList) throw new Error('forbidden'); return execList; },
             mintToken: async (sa, o) => { minted.push({ sa, ...o }); return { token: 'kube-tok', expiresAt: '2030-01-01T00:20:00.000Z' }; },
         },
     });
@@ -304,4 +305,29 @@ test('the header asks the editor for a grant only when it was started with kube 
     assert.deepStrictEqual(await editorKube([editorPod()], get), { access: 'admin', grants: 'cluster-admin', expiresAt });
     assert.deepStrictEqual(asked, ['10.0.0.5/healthz']);
     assert.strictEqual(await editorKube([editorPod()], async () => null), null);
+});
+
+const execList = (namespaces) => ({ metadata: { name: 'berth-kube-exec-protected', namespace: 'berth' }, data: { namespaces } });
+
+test('the exec list is read as the admission policy reads it', () => {
+    assert.deepStrictEqual(execDeniedNamespaces(execList('kube-system\n  argocd \n\n# why\nberth\n')), ['argocd', 'berth', 'kube-system']);
+    assert.deepStrictEqual(execDeniedNamespaces(execList('')), ['berth'], 'its own namespace is always protected');
+    assert.strictEqual(execDeniedNamespaces({ metadata: { namespace: 'berth' } }), null);
+});
+
+test('a workspace is told where exec is refused, once, and only if its agent can take it', async () => {
+    const held = (execDenied) => ({ state: 'none', ...(execDenied === undefined ? {} : { execDeniedNamespaces: execDenied }) });
+    const list = execList('argocd\n');
+    const sent = async (request, l = list) => {
+        const h = harness({ request, execList: l });
+        await h.run();
+        assert.strictEqual(h.cibaCalls.length, 0);
+        return h.updates.map((u) => [u.path, u.body]);
+    };
+    const info = [['/kube/info', { execDeniedNamespaces: ['argocd', 'berth'] }]];
+    assert.deepStrictEqual(await sent(held(null)), info);
+    assert.deepStrictEqual(await sent(held(['argocd'])), info, 'a changed list is resent');
+    assert.deepStrictEqual(await sent(held(['argocd', 'berth'])), []);
+    assert.deepStrictEqual(await sent(held(undefined)), [], 'an older agent has no /kube/info');
+    assert.deepStrictEqual(await sent(held(null), null), [], 'an unreadable list is not reported as empty');
 });

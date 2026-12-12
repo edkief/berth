@@ -12,11 +12,12 @@ const { loadAllYaml } = require('@kubernetes/client-node');
 
 process.env.NAMESPACE = 'dev';
 const cfg = require('../lib/config');
+const { execDeniedNamespaces } = require('../lib/kubeAccess');
 
 const K8S = path.join(__dirname, '..', '..', 'k8s');
 const load = (f) => loadAllYaml(fs.readFileSync(path.join(K8S, f), 'utf8'));
 
-test('the dashboard may mint tokens for the kube-access ServiceAccounts, create their grant Secrets, and nothing else', () => {
+test('the dashboard may mint tokens for the kube-access ServiceAccounts, create their grant Secrets, read the exec list, and nothing else', () => {
     const docs = load('kube-access.yaml');
     const roles = docs.filter((d) => d.kind === 'Role');
     assert.strictEqual(roles.length, 1);
@@ -27,6 +28,8 @@ test('the dashboard may mint tokens for the kube-access ServiceAccounts, create 
         verbs: ['create'],
     }, {
         apiGroups: [''], resources: ['secrets'], verbs: ['create'],
+    }, {
+        apiGroups: [''], resources: ['configmaps'], resourceNames: ['berth-kube-exec-protected'], verbs: ['get'],
     }]);
     const binding = docs.find((d) => d.kind === 'RoleBinding');
     assert.strictEqual(binding.roleRef.kind, 'Role');
@@ -48,7 +51,7 @@ test('each level is one ServiceAccount in the dashboard namespace, with exactly 
     }
     assert.deepStrictEqual(roles, {
         'berth-kube-view': ['view'],
-        'berth-kube-exec': ['view', 'berth-kube-exec'],
+        'berth-kube-exec': ['view', 'berth-kube-ops', 'berth-kube-exec'],
         'berth-kube-ops': ['view', 'berth-kube-ops'],
         'berth-kube-admin': ['cluster-admin'],
     });
@@ -85,13 +88,16 @@ test('the API server refuses everything exec adds in the protected namespaces', 
     assert.deepEqual(match.operations, ['CONNECT']);
     assert.deepEqual(match.resources, role.rules[0].resources, 'the policy covers what the role grants');
 
-    const sa = docs.find((d) => d.kind === 'ServiceAccount' && d.metadata.name === cfg.kubeAccess.serviceAccounts.exec);
-    assert.deepStrictEqual(policy.spec.matchConditions.map((c) => c.expression),
-        [`request.userInfo.username == 'system:serviceaccount:${sa.metadata.namespace}:${sa.metadata.name}'`]);
-    const [{ expression }] = policy.spec.validations;
-    assert.match(expression, /^!\(request\.namespace in \[/);
-    // The dashboard can mint an admin token: its own namespace is always protected.
-    for (const ns of [sa.metadata.namespace, 'kube-system']) assert.ok(expression.includes(`'${ns}'`), ns);
+    assert.ok(policy.spec.matchConditions[0].expression.includes(`.endsWith(':${cfg.kubeAccess.serviceAccounts.exec}')`));
+    // The list is a ConfigMap beside the dashboard, which reads the same one.
+    const list = docs.find((d) => d.kind === 'ConfigMap');
+    assert.deepEqual(policy.spec.paramKind, { apiVersion: 'v1', kind: 'ConfigMap' });
+    assert.deepEqual(binding.spec.paramRef, {
+        name: list.metadata.name, namespace: cfg.namespace, parameterNotFoundAction: 'Deny',
+    });
+    assert.strictEqual(list.metadata.namespace, cfg.namespace);
+    const denied = execDeniedNamespaces(list);
+    for (const ns of [cfg.namespace, 'kube-system']) assert.ok(denied.includes(ns), ns);
 });
 
 test('the dashboard reads its kube-access settings from an optional Secret', () => {

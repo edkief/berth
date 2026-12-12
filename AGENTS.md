@@ -717,7 +717,7 @@ here proxies into it: the caller talks to its runner.
 
 A workspace has no cluster access: `automountServiceAccountToken: false`, and
 nothing hands it a credential. On the occasion an agent needs one,
-`berth-kube view|exec|ops|admin` asks, **you approve it in authz-proxy**, and
+`berth-kube view|ops|exec|admin` asks, **you approve it in authz-proxy**, and
 the workspace gets a short-lived token. Off unless the dashboard has `KUBE_ACCESS_*`
 (normally from the optional Secret `berth-kube-access`); takes effect for
 workspaces started afterwards. authz-proxy needs no code change: it is its
@@ -773,26 +773,38 @@ berth-kube exec --ttl 15m --reason "check the pgpass file in pgadmin"
   | level | ServiceAccount | intent | grants |
   |---|---|---|---|
   | `view` | `berth-kube-view` | `berth-kube-read` | the `view` ClusterRole, cluster-wide: no Secrets |
-  | `exec` | `berth-kube-exec` | `berth-kube-exec` | `view` + exec, attach, port-forward, except in protected namespaces |
   | `ops` | `berth-kube-ops` | `berth-kube-ops` | `view` + delete/evict pods, delete Jobs, scale workloads |
+  | `exec` | `berth-kube-exec` | `berth-kube-exec` | `ops` + exec, attach, port-forward, except in protected namespaces |
   | `admin` | `berth-kube-admin` | `berth-kube-admin` | `cluster-admin` |
 
-  `exec` and `ops` are siblings, neither including the other. `view` and
-  `admin` were `ro` and `rw` until #39: the CLI keeps those as aliases, and
-  `normalizeAccess()` accepts them from workspaces still on an older image.
-  The levels are named in `LEVELS` (`lib/kubeAccess.js`) and `ACCESS`
-  (`workspace/kube-access.js`); a test holds them equal.
+  It is a ladder, each level including the one before, because a new grant
+  replaces the current one: were `exec` without `ops`, "look inside, restart it,
+  look again" would cost three approvals. `exec` can already kill a pod's main
+  process, so that adds little; `ops` stays apart because a restart needs no way
+  into a pod. `view` and `admin` were `ro` and `rw` until #39: the CLI keeps
+  those as aliases, and `normalizeAccess()` accepts them from workspaces still
+  on an older image. The levels are named in `LEVELS` (`lib/kubeAccess.js`)
+  and `ACCESS` (`workspace/kube-access.js`); a test holds them equal.
 - **`exec` is only as small as its protected list.** Exec into a pod is that
   pod's rights: its mounted Secrets and its ServiceAccount token. Into the
   dashboard's, that is a `berth-kube-admin` token. So the API server refuses
-  exec, attach and port-forward for `berth-kube-exec` in the namespaces
-  listed in the `berth-kube-exec-protected` ValidatingAdmissionPolicy
-  (Kubernetes 1.30+), since RBAC has no "everywhere but". The list fails open:
-  add every namespace whose pods run privileged, mount the host or hold a
-  powerful ServiceAccount, and always the dashboard's own. What is left is
-  accepted: an `exec` token still reaches whatever any other pod can.
-  `pods/ephemeralcontainers` (`kubectl debug`) is not in it: it can add a
+  exec, attach and port-forward for `berth-kube-exec` in the namespaces listed
+  in the ConfigMap `berth-kube-exec-protected`, through a
+  ValidatingAdmissionPolicy that takes it as its parameter (Kubernetes 1.30+;
+  RBAC has no "everywhere but"). The ConfigMap's own namespace, the
+  dashboard's, is always protected, and a missing ConfigMap refuses exec
+  everywhere. A namespace missing *from* the list is open: add every one whose
+  pods run privileged, mount the host or hold a powerful ServiceAccount. What
+  is left is accepted: an `exec` token still reaches whatever any other pod
+  can. `pods/ephemeralcontainers` (`kubectl debug`) is not in it: it can add a
   privileged container.
+- **Agents see that list before they ask.** The dashboard reads the same
+  ConfigMap (a `get` on that one name, cached 60 s) and the broker posts it to
+  each agent's `/kube/info`; `berth-kube help`, `status` (`execDeniedNamespaces`
+  with `--json`) and an `exec` request show it. One source, so what is shown is
+  what is enforced. The agent reports the list it holds with its request, so a
+  change or a restarted agent is resent; until it has one it says *unknown*,
+  never an empty list.
 - **`ops` never changes what runs.** No create or patch on a workload, because
   a pod template can name any image, Secret or ServiceAccount. That rules out
   `kubectl rollout restart` (a template patch); deleting the pods does the
@@ -1211,7 +1223,8 @@ With kubectl access applied (`k8s/kube-access.yaml`), the dashboard also holds
 a second namespaced Role: `create` on `serviceaccounts/token`, limited by
 `resourceNames` to the four `berth-kube-*` level accounts, and `create` on
 Secrets (each token is bound to one, owned by the requesting pod; `create`
-cannot be narrowed by name, and adds little to `create pods`). Those four are bound
+cannot be narrowed by name, and adds little to `create pods`), and `get` on the
+one ConfigMap listing where `exec` is refused. Those four are bound
 cluster-wide (up to `cluster-admin`): the ClusterRoleBindings are theirs,
 never the dashboard's. See *kubectl access*.
 

@@ -95,7 +95,7 @@ test('request, approve, and the kubeconfig lands 0600; expiry removes it', async
     let now = Date.parse('2030-01-01T00:00:00Z');
     const { server, call, ka } = await serve({ enabled: true, kubeconfigPath, now: () => now });
     try {
-        assert.deepStrictEqual((await call('GET', '/kube/request')).body, { state: 'none' });
+        assert.deepStrictEqual((await call('GET', '/kube/request')).body, { state: 'none', execDeniedNamespaces: null });
         const created = await call('POST', '/kube/request', { access: 'admin', ttlSeconds: 900, reason: 'debug' });
         assert.strictEqual(created.status, 202);
         assert.match(created.body.id, /^[A-Za-z0-9_-]{16}$/);
@@ -297,7 +297,7 @@ test('berth-kube --json prints only JSON on stdout, one line per state change', 
     const s = await serve({ enabled: true, kubeconfigPath: path.join(tmpHome(), 'config') });
     const lines = (out) => out.trim().split('\n').map((l) => JSON.parse(l));
     try {
-        assert.deepStrictEqual(lines((await run(s.port, 'status', '--json')).out), [{ state: 'none' }]);
+        assert.deepStrictEqual(lines((await run(s.port, 'status', '--json')).out), [{ state: 'none', execDeniedNamespaces: null }]);
         const asked = run(s.port, 'view', '--json', '--print-code');
         await update(s, PENDING);
         const got = lines((await asked).out);
@@ -330,4 +330,23 @@ test('berth-kube asks for each level, and for the new one under an old name', as
     }
     assert.strictEqual((await run(1, 'root')).code, 1);
     assert.match((await run(1, 'wait', '--ttl', '10m')).err, /unknown option --ttl/);
+});
+
+test('berth-kube names the namespaces where exec is refused before and while asking', async () => {
+    const s = await serve({ enabled: true, kubeconfigPath: path.join(tmpHome(), 'config') });
+    try {
+        assert.match((await run(s.port, 'status')).out, /no exec: +unknown/);
+        for (const bad of [{}, { execDeniedNamespaces: 'x' }, { execDeniedNamespaces: ['a b'] }]) {
+            assert.strictEqual((await s.call('POST', '/kube/info', bad)).status, 400);
+        }
+        assert.strictEqual((await s.call('POST', '/kube/info', { execDeniedNamespaces: ['argocd', 'dev'] })).status, 200);
+
+        assert.match((await run(s.port, 'status')).out, /no request\nno exec: +argocd, dev/);
+        assert.match((await run(s.port, 'help')).out, /Protected namespaces[^]*argocd, dev/);
+        assert.deepStrictEqual(JSON.parse((await run(s.port, 'status', '--json')).out).execDeniedNamespaces, ['argocd', 'dev']);
+        assert.match((await run(s.port, 'exec', '--no-wait')).out, /Exec will be refused in: argocd, dev/);
+    } finally { s.server.close(); }
+    const help = await run(1, 'help');
+    assert.strictEqual(help.code, 0, 'help works without an agent');
+    assert.doesNotMatch(help.out, /Protected namespaces \(/);
 });
