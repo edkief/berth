@@ -227,12 +227,15 @@ error rather than an obvious misconfiguration.
   for a native phone client such as Termius or Blink; `scp`/`rsync`/sftp work
   too. Exposing the port is up to your cluster manifests.
 - **kubectl** — workspaces have no cluster access by default. With kube access
-  set up (`k8s/kube-access.yaml`, the `berth-kube-access` Secret, and two
-  PrivilegedIntents in authz-proxy), `berth-kube ro` or `berth-kube rw` in a
+  set up (`k8s/kube-access.yaml`, the `berth-kube-access` Secret, and a
+  PrivilegedIntent per level in authz-proxy), `berth-kube <level>` in a
   workspace asks authz-proxy to have you approve it (push, the pending-approvals
   panel with the printed match code, or a passkey link). On approval the
-  workspace gets a 10–30 minute token, `view` or `cluster-admin`, bound to its
-  pod, in `~/.kube/config`; the card shows it while it lasts. `kubectl`,
+  workspace gets a 10–30 minute token, bound to its pod, in `~/.kube/config`;
+  the card shows it while it lasts. The levels are `view` (read-only), `exec`
+  (plus exec and port-forward, except in protected namespaces), `ops` (plus
+  deleting pods and Jobs, and scaling) and `admin` (`cluster-admin`). Review the
+  protected namespaces in `k8s/kube-access.yaml` for your cluster. `kubectl`,
   `helm` and `k9s` are in the image.
 - **Open Claude** appears once the workspace's Claude Remote session has
   actually printed a `claude.ai/code` link in its pane — the card links straight
