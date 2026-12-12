@@ -798,10 +798,25 @@ berth-kube rw --ttl 15m --reason "roll back payments-api"
   *kubectl rw · until 14:32* chip (red for rw), so a live grant is never
   invisible. One request at a time; one nobody picks up expires after 10 min
   (`STALE_MS`).
-- **`berth-kube`** (bash, curl and jq) exits 0 approved, 2 denied, 3 expired,
-  4 not enabled, 5 a request already waiting, 1 otherwise. `berth-kube status`
-  shows the current request. `kubectl`, `helm` and `k9s` are in the image,
-  pinned by version and sha256.
+- **`berth-kube`** (bash, curl and jq) exits 0 approved, 2 denied, 3 expired
+  unanswered, 4 not enabled, 5 a request already waiting, 1 otherwise.
+  `kubectl`, `helm` and `k9s` are in the image, pinned by version and sha256.
+  It is written to be driven by an agent as well as typed:
+  - **The match code without the wait.** `ro|rw` blocks until the answer, and
+    an agent's foreground command shows its output only at exit, so the code
+    it must relay would stay hidden until nobody needs it. `--print-code`
+    exits 0 once the code is printed, and `berth-kube wait` then blocks for the
+    answer with the exit codes above. `--no-wait` exits at once, before a code
+    exists.
+  - **The code is never lost.** `status`, and the exit-5 refusal, show the
+    binding message, match code and passkey link while a request is pending.
+  - **An ended grant is not `approved`.** The agent's view reads
+    `grant-expired` once an approved grant is past `expiresAt`
+    (`publicView()`), distinct from `expired` (nobody answered); `wait` on it
+    exits 1.
+  - **`--json`** (`status`, `wait`, `ro`, `rw`): stdout carries only the
+    agent's view of the request, one JSON line per state change; prose and
+    errors go to stderr.
 - **Workspaces, and the standalone editor if it opts in.** The broker polls
   `app=berth-workspace` and `app=berth-editor` pods, but only those whose
   `workspace` container was started with `KUBE_ACCESS_ENABLE=1`
