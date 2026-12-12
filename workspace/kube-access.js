@@ -22,7 +22,8 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { join, dirname } = require('path');
 
-const ACCESS = ['ro', 'rw'];
+// Keep in step with LEVELS in dashboard/lib/kubeAccess.js (a test holds them equal).
+const ACCESS = ['view', 'exec', 'ops', 'admin'];
 const IN_FLIGHT = ['queued', 'pending'];
 const FINAL = ['approved', 'denied', 'expired', 'error'];
 const REASON_MAX = 500;
@@ -35,7 +36,7 @@ const STALE_MS = 10 * 60_000;
 /** {access, ttlSeconds, reason} from a request body, or {error}. */
 function validateRequest(body) {
     if (!body || typeof body !== 'object') return { error: 'expected a JSON object' };
-    if (!ACCESS.includes(body.access)) return { error: 'access must be "ro" or "rw"' };
+    if (!ACCESS.includes(body.access)) return { error: `access must be one of ${ACCESS.join(', ')}` };
     let ttlSeconds = null;
     if (body.ttlSeconds !== undefined && body.ttlSeconds !== null) {
         ttlSeconds = Number(body.ttlSeconds);
@@ -223,4 +224,4 @@ function createKubeAccess({ enabled, kubeconfigPath, now = () => Date.now(), log
     return { route, health, sweep, get current() { return current; } };
 }
 
-module.exports = { createKubeAccess, validateRequest, applyUpdate, publicView, STALE_MS };
+module.exports = { createKubeAccess, validateRequest, applyUpdate, publicView, STALE_MS, ACCESS };
