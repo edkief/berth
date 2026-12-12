@@ -86,10 +86,15 @@ function str(v, max) {
     return typeof v === 'string' ? v.slice(0, max) : null;
 }
 
-/** What GET /kube/request answers: everything but the credential. */
-function publicView(req) {
+/**
+ * What GET /kube/request answers: everything but the credential. A grant past
+ * its expiry reads `grant-expired`, not `approved`, and not `expired` either,
+ * which means nobody answered.
+ */
+function publicView(req, now = Date.now()) {
     if (!req) return { state: 'none' };
     const { kubeconfig, ...rest } = req;
+    if (rest.state === 'approved' && Date.parse(rest.expiresAt) <= now) rest.state = 'grant-expired';
     return rest;
 }
 
@@ -171,14 +176,14 @@ function createKubeAccess({ enabled, kubeconfigPath, now = () => Date.now(), log
         expireStale();
 
         if (path === '/kube/request' && req.method === 'GET') {
-            send(res, 200, publicView(current));
+            send(res, 200, publicView(current, now()));
             return true;
         }
         if (path === '/kube/request' && req.method === 'POST') {
             readBody(req, (err, body) => {
                 if (err) return send(res, 400, { error: err.message });
                 if (current && IN_FLIGHT.includes(current.state)) {
-                    return send(res, 409, { error: 'a request is already waiting for approval', request: publicView(current) });
+                    return send(res, 409, { error: 'a request is already waiting for approval', request: publicView(current, now()) });
                 }
                 const v = validateRequest(body);
                 if (v.error) return send(res, 400, { error: v.error });
@@ -187,7 +192,7 @@ function createKubeAccess({ enabled, kubeconfigPath, now = () => Date.now(), log
                     state: 'queued', access: v.access, ttlSeconds: v.ttlSeconds, reason: v.reason,
                     createdAt: now(), updatedAt: now(),
                 };
-                return send(res, 202, publicView(current));
+                return send(res, 202, publicView(current, now()));
             });
             return true;
         }
@@ -207,7 +212,7 @@ function createKubeAccess({ enabled, kubeconfigPath, now = () => Date.now(), log
                 }
                 // The credential lives in the file, not in memory.
                 current = { ...next, kubeconfig: undefined };
-                return send(res, 200, publicView(current));
+                return send(res, 200, publicView(current, now()));
             });
             return true;
         }

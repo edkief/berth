@@ -224,3 +224,92 @@ test('berth-kube exits 4 when not enabled and 2 when denied', { skip: !hasJq() &
         assert.strictEqual(await exited, 2);
     } finally { on.server.close(); }
 });
+
+/** Runs berth-kube to its exit against the agent on `port`. */
+function run(port, ...args) {
+    return new Promise((resolve) => {
+        const child = spawn('bash', [SCRIPT, ...args], { env: { ...process.env, AGENT_PORT: String(port) } });
+        let out = '';
+        let err = '';
+        child.stdout.on('data', (d) => { out += d; });
+        child.stderr.on('data', (d) => { err += d; });
+        child.on('close', (code) => resolve({ code, out, err }));
+    });
+}
+
+const PENDING = {
+    state: 'pending', matchCode: '42', bindingMessage: 'Berth kubectl read-only', approvalUri: 'https://auth.example/x',
+};
+
+async function update(s, body) {
+    while (!s.ka.current) await new Promise((r) => setTimeout(r, 20));
+    const res = await s.call('POST', '/kube/request/update', { id: s.ka.current.id, ...body });
+    assert.strictEqual(res.status, 200);
+}
+
+test('a grant past its expiry is neither approved nor unanswered', () => {
+    const req = { id: 'a', state: 'approved', expiresAt: '2030-01-01T00:00:00.000Z' };
+    const end = Date.parse(req.expiresAt);
+    assert.strictEqual(publicView(req, end - 1).state, 'approved');
+    assert.strictEqual(publicView(req, end).state, 'grant-expired');
+});
+
+test('berth-kube --print-code exits with the code; status, exit 5 and wait carry on from it', async () => {
+    let now = Date.now();
+    const s = await serve({ enabled: true, kubeconfigPath: path.join(tmpHome(), 'config'), now: () => now });
+    try {
+        const none = await run(s.port, 'wait');
+        assert.strictEqual(none.code, 1);
+        assert.match(none.err, /no request/);
+
+        const asked = run(s.port, 'ro', '--print-code');
+        await update(s, PENDING);
+        const code = await asked;
+        assert.strictEqual(code.code, 0);
+        assert.match(code.out, /Match code: +42/);
+
+        const status = await run(s.port, 'status');
+        assert.match(status.out, /code: +42/);
+        assert.match(status.out, /Berth kubectl read-only/);
+        assert.match(status.out, /https:\/\/auth\.example\/x/);
+
+        const second = await run(s.port, 'rw');
+        assert.strictEqual(second.code, 5);
+        assert.match(second.err, /already waiting[^]*code: +42/);
+
+        const waiting = run(s.port, 'wait');
+        const expiresAt = new Date(now + 900_000).toISOString();
+        await update(s, { state: 'approved', kubeconfig: '{}', approvedBy: 'me', expiresAt });
+        const answered = await waiting;
+        assert.strictEqual(answered.code, 0);
+        assert.match(answered.out, /Approved by me: kubectl ro access/);
+
+        now += 900_000;
+        assert.match((await run(s.port, 'status')).out, /state: +grant-expired/);
+        const late = await run(s.port, 'wait');
+        assert.strictEqual(late.code, 1);
+        assert.match(late.err, /approved, but ended/);
+    } finally { s.server.close(); }
+});
+
+test('berth-kube --json prints only JSON on stdout, one line per state change', async () => {
+    const s = await serve({ enabled: true, kubeconfigPath: path.join(tmpHome(), 'config') });
+    const lines = (out) => out.trim().split('\n').map((l) => JSON.parse(l));
+    try {
+        assert.deepStrictEqual(lines((await run(s.port, 'status', '--json')).out), [{ state: 'none' }]);
+        const asked = run(s.port, 'ro', '--json', '--print-code');
+        await update(s, PENDING);
+        const got = lines((await asked).out);
+        assert.deepStrictEqual(got.map((l) => l.state), ['queued', 'pending']);
+        assert.strictEqual(got[1].matchCode, '42');
+
+        const second = await run(s.port, 'ro', '--json');
+        assert.strictEqual(second.code, 5);
+        assert.strictEqual(lines(second.out)[0].matchCode, '42');
+
+        await update(s, { state: 'denied', message: 'no' });
+        const denied = await run(s.port, 'wait', '--json');
+        assert.strictEqual(denied.code, 2);
+        assert.deepStrictEqual(lines(denied.out).map((l) => l.state), ['denied']);
+    } finally { s.server.close(); }
+});
