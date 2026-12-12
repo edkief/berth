@@ -145,7 +145,7 @@ data:
   namespaces: |
     kube-system
     argocd
-    authz
+    authz-proxy
     opshell
 ---
 # RBAC cannot express "everywhere but", hence an admission policy. It applies to
