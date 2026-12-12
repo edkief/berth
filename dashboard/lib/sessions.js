@@ -10,6 +10,7 @@ const {
 } = require('./podTemplate');
 const { validateRepoUrl, validateBranch, validateOptionalBranch } = require('./validate');
 const agent = require('./agentClient');
+const { normalizeAccess, LEVELS } = require('./kubeAccess');
 const resourceProfiles = require('./resourceProfiles');
 
 const FATAL_WAITING = new Set([
@@ -245,10 +246,11 @@ function ralphState(agentHealth) {
  */
 function kubeGrant(agentHealth, now = Date.now()) {
     const k = agentHealth?.kube;
-    if (!k || !['ro', 'rw'].includes(k.access)) return null;
+    const access = normalizeAccess(k?.access);
+    if (!access) return null;
     const expires = Date.parse(k.expiresAt);
     if (!Number.isFinite(expires) || expires <= now) return null;
-    return { access: k.access, expiresAt: new Date(expires).toISOString() };
+    return { access, grants: LEVELS[access].grants, expiresAt: new Date(expires).toISOString() };
 }
 
 function validClaudeUrl(value) {

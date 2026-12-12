@@ -16,14 +16,14 @@ const cfg = require('../lib/config');
 const K8S = path.join(__dirname, '..', '..', 'k8s');
 const load = (f) => loadAllYaml(fs.readFileSync(path.join(K8S, f), 'utf8'));
 
-test('the dashboard may mint tokens for the two kube-access ServiceAccounts, create their grant Secrets, and nothing else', () => {
+test('the dashboard may mint tokens for the kube-access ServiceAccounts, create their grant Secrets, and nothing else', () => {
     const docs = load('kube-access.yaml');
     const roles = docs.filter((d) => d.kind === 'Role');
     assert.strictEqual(roles.length, 1);
     // deepEqual, not strict: loadAllYaml returns typed client classes.
     assert.deepEqual(roles[0].rules, [{
         apiGroups: [''], resources: ['serviceaccounts/token'],
-        resourceNames: [cfg.kubeAccess.serviceAccounts.ro, cfg.kubeAccess.serviceAccounts.rw],
+        resourceNames: Object.values(cfg.kubeAccess.serviceAccounts),
         verbs: ['create'],
     }, {
         apiGroups: [''], resources: ['secrets'], verbs: ['create'],
@@ -31,17 +31,67 @@ test('the dashboard may mint tokens for the two kube-access ServiceAccounts, cre
     const binding = docs.find((d) => d.kind === 'RoleBinding');
     assert.strictEqual(binding.roleRef.kind, 'Role');
     assert.deepEqual(binding.subjects, [{ kind: 'ServiceAccount', name: 'berth-dashboard', namespace: 'dev' }]);
-    assert.ok(!docs.some((d) => d.kind === 'ClusterRole'), 'no new ClusterRole');
+    assert.ok(!docs.some((d) => d.kind === 'ClusterRoleBinding'
+        && d.subjects.some((s) => s.name === 'berth-dashboard')), 'nothing cluster-wide for the dashboard');
 });
 
-test('ro is view and rw is cluster-admin, bound to ServiceAccounts in the dashboard namespace', () => {
+test('each level is one ServiceAccount in the dashboard namespace, with exactly its roles', () => {
     const docs = load('kube-access.yaml');
     const sas = docs.filter((d) => d.kind === 'ServiceAccount');
     assert.deepStrictEqual(sas.map((s) => [s.metadata.name, s.metadata.namespace, s.automountServiceAccountToken]),
-        [['berth-kube-ro', 'dev', false], ['berth-kube-rw', 'dev', false]]);
-    const crb = Object.fromEntries(docs.filter((d) => d.kind === 'ClusterRoleBinding')
-        .map((b) => [b.subjects[0].name, b.roleRef.name]));
-    assert.deepStrictEqual(crb, { 'berth-kube-ro': 'view', 'berth-kube-rw': 'cluster-admin' });
+        Object.values(cfg.kubeAccess.serviceAccounts).map((name) => [name, 'dev', false]));
+    const roles = {};
+    for (const b of docs.filter((d) => d.kind === 'ClusterRoleBinding')) {
+        assert.strictEqual(b.subjects.length, 1);
+        assert.strictEqual(b.subjects[0].namespace, 'dev');
+        (roles[b.subjects[0].name] ||= []).push(b.roleRef.name);
+    }
+    assert.deepStrictEqual(roles, {
+        'berth-kube-view': ['view'],
+        'berth-kube-exec': ['view', 'berth-kube-exec'],
+        'berth-kube-ops': ['view', 'berth-kube-ops'],
+        'berth-kube-admin': ['cluster-admin'],
+    });
+});
+
+test('exec and ops add only what they are named for', () => {
+    const rules = Object.fromEntries(load('kube-access.yaml').filter((d) => d.kind === 'ClusterRole')
+        .map((r) => [r.metadata.name, r.rules]));
+    // Exact lists: anything that creates or patches a workload, or touches
+    // Secrets, RBAC or ServiceAccount tokens, is a way to cluster-admin.
+    assert.deepEqual(rules, {
+        'berth-kube-exec': [
+            { apiGroups: [''], resources: ['pods/exec', 'pods/attach', 'pods/portforward'], verbs: ['get', 'create'] },
+        ],
+        'berth-kube-ops': [
+            { apiGroups: [''], resources: ['pods'], verbs: ['delete'] },
+            { apiGroups: [''], resources: ['pods/eviction'], verbs: ['create'] },
+            { apiGroups: ['batch'], resources: ['jobs'], verbs: ['delete'] },
+            { apiGroups: ['apps'], resources: ['deployments/scale', 'statefulsets/scale', 'replicasets/scale'], verbs: ['patch', 'update'] },
+        ],
+    });
+});
+
+test('the API server refuses everything exec adds in the protected namespaces', () => {
+    const docs = load('kube-access.yaml');
+    const policy = docs.find((d) => d.kind === 'ValidatingAdmissionPolicy');
+    const binding = docs.find((d) => d.kind === 'ValidatingAdmissionPolicyBinding');
+    assert.strictEqual(binding.spec.policyName, policy.metadata.name);
+    assert.deepEqual(binding.spec.validationActions, ['Deny']);
+    assert.strictEqual(policy.spec.failurePolicy, 'Fail');
+
+    const [match] = policy.spec.matchConstraints.resourceRules;
+    const role = docs.find((d) => d.kind === 'ClusterRole' && d.metadata.name === 'berth-kube-exec');
+    assert.deepEqual(match.operations, ['CONNECT']);
+    assert.deepEqual(match.resources, role.rules[0].resources, 'the policy covers what the role grants');
+
+    const sa = docs.find((d) => d.kind === 'ServiceAccount' && d.metadata.name === cfg.kubeAccess.serviceAccounts.exec);
+    assert.deepStrictEqual(policy.spec.matchConditions.map((c) => c.expression),
+        [`request.userInfo.username == 'system:serviceaccount:${sa.metadata.namespace}:${sa.metadata.name}'`]);
+    const [{ expression }] = policy.spec.validations;
+    assert.match(expression, /^!\(request\.namespace in \[/);
+    // The dashboard can mint an admin token: its own namespace is always protected.
+    for (const ns of [sa.metadata.namespace, 'kube-system']) assert.ok(expression.includes(`'${ns}'`), ns);
 });
 
 test('the dashboard reads its kube-access settings from an optional Secret', () => {
@@ -52,7 +102,7 @@ test('the dashboard reads its kube-access settings from an optional Secret', () 
 
 test('the example intents match the dashboard defaults and allow CIBA approval', () => {
     const intents = load('kube-access-intents.example.yaml');
-    assert.deepStrictEqual(intents.map((i) => i.metadata.name), [cfg.kubeAccess.intents.ro, cfg.kubeAccess.intents.rw]);
+    assert.deepStrictEqual(intents.map((i) => i.metadata.name), Object.values(cfg.kubeAccess.intents));
     for (const i of intents) {
         assert.strictEqual(i.kind, 'PrivilegedIntent');
         assert.ok(i.spec.allowedRequesters.length > 0);
@@ -64,7 +114,7 @@ test('the example intents match the dashboard defaults and allow CIBA approval',
 test('a grant token is bound to a Secret the requesting Pod owns, never to the Pod itself', () => {
     const { grantSecretManifest, tokenRequestBody } = require('../lib/k8s');
     const pod = { name: 'berth-editor-7d9f-abcde', uid: 'uid-e' };
-    const secret = grantSecretManifest({ pod, access: 'rw', serviceAccount: 'berth-kube-rw' });
+    const secret = grantSecretManifest({ pod, access: 'admin', serviceAccount: 'berth-kube-admin' });
     assert.strictEqual(secret.kind, 'Secret');
     assert.strictEqual(secret.metadata.namespace, 'dev');
     assert.strictEqual(secret.metadata.generateName, 'berth-kube-grant-');

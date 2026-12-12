@@ -8,8 +8,8 @@ const { BINDING_MESSAGE_MAX } = require('./ciba');
  * Approved, short-lived kubectl access for a workspace.
  *
  * A workspace holds no cluster credential (automountServiceAccountToken is
- * off). When an agent needs one, `berth-kube ro|rw` in the pod queues a request
- * with the in-pod agent. This broker, in the dashboard, finds it by polling
+ * off). When an agent needs one, `berth-kube view|exec|ops|admin` in the pod
+ * queues a request with the in-pod agent. This broker, in the dashboard, finds it by polling
  * each running workspace's agent -- the workspace never calls the dashboard,
  * so there is no new network path into it and no pod to authenticate: the
  * requester is the pod that was polled. Then:
@@ -21,15 +21,25 @@ const { BINDING_MESSAGE_MAX } = require('./ciba');
  *   2. the match code goes back to the pod, for the scriptlet to print;
  *   3. an approval is acted on only once its token verifies (signature,
  *      issuer, audience, typ, expiry, intent, binding-message hash);
- *   4. TokenRequest mints a token for a fixed ServiceAccount (view, or
- *      cluster-admin), bound to the requesting Pod, and the kubeconfig is
- *      handed to the agent, which writes ~/.kube/config.
+ *   4. TokenRequest mints a token for that level's fixed ServiceAccount,
+ *      bound to the requesting Pod, and the kubeconfig is handed to the
+ *      agent, which writes ~/.kube/config.
  *
  * What the token may do is decided by k8s/kube-access.yaml, never here.
  */
 
-const ACCESS = ['ro', 'rw'];
-const ACCESS_LABEL = { ro: 'read-only (view)', rw: 'READ-WRITE (cluster-admin)' };
+// The access levels: `label` leads the approval message, `grants` describes a
+// live grant in the UI. What each may really do is its ServiceAccount's
+// bindings.
+const LEVELS = {
+    view: { label: 'VIEW (read-only)', grants: 'read-only, no Secrets' },
+    exec: { label: 'EXEC (into pods)', grants: 'read-only, plus exec and port-forward into pods' },
+    ops: { label: 'OPS (restart/scale)', grants: 'read-only, plus deleting pods and Jobs, and scaling' },
+    admin: { label: 'ADMIN (cluster-admin)', grants: 'cluster-admin' },
+};
+// The levels' names before #39. A workspace keeps its image until it is
+// replaced, so its agent may still ask for, and report, these.
+const LEGACY_ACCESS = { ro: 'view', rw: 'admin' };
 const SA_CA_PATH = '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt';
 const ANN_REPO = 'berth.kieffer.me/repo-full-name';
 const ANN_BRANCH = 'berth.kieffer.me/branch';
@@ -53,6 +63,13 @@ function truncate(text, max) {
     return chars.length <= max ? text : chars.slice(0, max).join('').trimEnd();
 }
 
+/** A level's current name, or null for something that is not a level. */
+function normalizeAccess(access) {
+    if (typeof access !== 'string') return null;
+    const name = Object.hasOwn(LEGACY_ACCESS, access) ? LEGACY_ACCESS[access] : access;
+    return Object.hasOwn(LEVELS, name) ? name : null;
+}
+
 /** Seconds, clamped to [ttlMin, ttlMax]; a missing or bad value is the default. */
 function clampTtl(requested, { ttlMin, ttlDefault, ttlMax }) {
     const n = Number(requested);
@@ -70,7 +87,7 @@ function clampTtl(requested, { ttlMin, ttlDefault, ttlMax }) {
 function bindingMessage({ access, ttlSeconds, repo, branch, place, reason }) {
     const minutes = Math.round(ttlSeconds / 60);
     const where = clean(place || `${repo || '?'}@${branch || '?'}`);
-    const head = truncate(clean(`Berth kubectl ${ACCESS_LABEL[access]} ${minutes}m · ${where}`), BINDING_MESSAGE_MAX);
+    const head = truncate(clean(`Berth kubectl ${LEVELS[access].label} ${minutes}m · ${where}`), BINDING_MESSAGE_MAX);
     const why = clean(reason);
     return why ? truncate(`${head} · ${why}`, BINDING_MESSAGE_MAX) : head;
 }
@@ -150,8 +167,8 @@ function createBroker({ config, ciba, agent, cluster, caData = null, log = conso
             return update(ip, id, { state, message });
         };
 
-        if (!ACCESS.includes(req.access)) return fail('error', `unknown access level ${req.access}`);
-        const access = req.access;
+        const access = normalizeAccess(req.access);
+        if (!access) return fail('error', `unknown access level ${req.access}`);
         const ttlSeconds = clampTtl(req.ttlSeconds, config);
         const message = bindingMessage({ access, ttlSeconds, place: podPlace(pod), reason: req.reason });
         const intent = config.intents[access];
@@ -261,5 +278,6 @@ function createBroker({ config, ciba, agent, cluster, caData = null, log = conso
 }
 
 module.exports = {
-    createBroker, bindingMessage, clampTtl, renderKubeconfig, readCaData, kubeAccessPod, podPlace, ACCESS,
+    createBroker, bindingMessage, clampTtl, renderKubeconfig, readCaData, kubeAccessPod, podPlace,
+    normalizeAccess, LEVELS,
 };
