@@ -3,13 +3,13 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: berth-dashboard
-  namespace: dev
+  namespace: berth
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: berth-dashboard
-  namespace: dev
+  namespace: berth
 rules:
   # Workspace pod lifecycle. `watch` is not used yet, but is pre-provisioned so
   # swapping the TTL cache for an informer later needs no RBAC change.
@@ -49,7 +49,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: berth-dashboard
-  namespace: dev
+  namespace: berth
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -57,7 +57,7 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: berth-dashboard
-    namespace: dev
+    namespace: berth
 ---
 # The dashboard's own working copy of the Claude config, edited through the
 # config shell. Small: S3 is the distribution artifact, this is just the desk.
@@ -65,7 +65,7 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: berth-dashboard-config
-  namespace: dev
+  namespace: berth
 spec:
   storageClassName: truenas-iscsi-ssd
   accessModes:
@@ -95,7 +95,7 @@ apiVersion: v1
 kind: ResourceQuota
 metadata:
   name: berth-workspaces
-  namespace: dev
+  namespace: berth
 spec:
   hard:
     count/pods: "12"
@@ -113,7 +113,7 @@ apiVersion: v1
 kind: ResourceQuota
 metadata:
   name: berth-workspace-pvcs
-  namespace: dev
+  namespace: berth
 spec:
   hard:
     persistentvolumeclaims: "12"
@@ -122,7 +122,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: berth-dashboard
-  namespace: dev
+  namespace: berth
 spec:
   # Single replica: the TTL and proxy-target caches are in-process, and a
   # rolling update only costs a WebSocket reconnect (tmux state lives in the
@@ -261,7 +261,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: berth-dashboard
-  namespace: dev
+  namespace: berth
 spec:
   selector:
     app: berth-dashboard
@@ -279,7 +279,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: berth
-  namespace: dev
+  namespace: berth
   annotations:
     cert-manager.io/cluster-issuer: "letsencrypt-production"
     traefik.ingress.kubernetes.io/router.middlewares: authz-proxy-authz-reverse-proxy@kubernetescrd

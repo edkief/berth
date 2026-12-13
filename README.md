@@ -77,9 +77,12 @@ design.
 
 ## Installation
 
-### 1. Secrets
+### 1. Namespace and secrets
+
+The manifests deploy into the `berth` namespace.
 
 ```bash
+kubectl create namespace berth
 cp k8s/secrets.example.yaml k8s/secrets.yaml   # gitignored
 ```
 
@@ -87,11 +90,11 @@ Fill in the GitHub key/PAT and both sets of S3 credentials, then apply. Or
 create them directly:
 
 ```bash
-kubectl create secret generic github-ssh-key -n dev \
+kubectl create secret generic github-ssh-key -n berth \
   --from-file=id_rsa=$HOME/.ssh/id_rsa \
   --from-literal=github_token=ghp_yourtoken
 
-kubectl create secret generic claude-config-s3-rw -n dev \
+kubectl create secret generic claude-config-s3-rw -n berth \
   --from-literal=S3_ENDPOINT=https://s3.example.com \
   --from-literal=S3_BUCKET=claude-config \
   --from-literal=S3_ACCESS_KEY_ID=... \
@@ -132,7 +135,7 @@ default branch. Override with `REGISTRY=...` / `REPO_NAME=...`.
 | `WORKSPACE_STORAGE_CLASS` | `truenas-iscsi-ssd` | dashboard env |
 | `WORKSPACE_IMAGE` | `registry.kieffer.me/berth/workspace:latest` | dashboard env |
 | `REPO_NAME` | `berth` | `docker-push.sh` (must match the repo name) |
-| `K8S_NAMESPACE` | `dev` | `docker-push.sh --rollout` target |
+| `K8S_NAMESPACE` | `berth` | `docker-push.sh --rollout` target |
 | `DEFAULT_BRANCH` | `main` | branch that may tag `:latest` |
 | `MAX_WORKSPACES` | `4` | dashboard env |
 | `FILES_ENABLE` | `1` | dashboard env (filebrowser sidecar) |
@@ -159,8 +162,8 @@ Verify RBAC before anything else — a missing Role is the most common first
 failure (the UI will tell you, but this is faster):
 
 ```bash
-kubectl auth can-i create pods -n dev \
-  --as=system:serviceaccount:dev:berth-dashboard
+kubectl auth can-i create pods -n berth \
+  --as=system:serviceaccount:berth:berth-dashboard
 ```
 
 ### 5. Seed the shared Claude config
@@ -256,7 +259,7 @@ error rather than an obvious misconfiguration.
 cd dashboard
 npm install
 npm test                        # pure-function tests, no cluster
-NAMESPACE=dev node server.js    # runs against your kubeconfig
+NAMESPACE=berth node server.js    # runs against your kubeconfig
 ```
 
 Every setting is documented in `dashboard/.env.example` (and

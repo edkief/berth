@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 
-process.env.NAMESPACE = 'dev';
+process.env.NAMESPACE = 'berth';
 const storeDir = path.join(os.tmpdir(), `claude-resource-profiles-${process.pid}`);
 process.env.RESOURCE_PROFILES_PATH = path.join(storeDir, 'profiles.json');
 

@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-process.env.NAMESPACE = 'dev';
+process.env.NAMESPACE = 'berth';
 process.env.KUBERNETES_SERVICE_HOST = '';
 
 const {

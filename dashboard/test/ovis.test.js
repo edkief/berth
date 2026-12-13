@@ -153,7 +153,7 @@ test('k8s/editor.yaml: Ovis on, its port, an optional token Secret, and its own 
     // authz-proxy first (the only sign-in), then the token for Ovis.
     assert.deepEqual(
         ingress.metadata.annotations['traefik.ingress.kubernetes.io/router.middlewares'].split(','),
-        ['authz-proxy-authz-reverse-proxy@kubernetescrd', 'dev-berth-ovis-auth@kubernetescrd'],
+        ['authz-proxy-authz-reverse-proxy@kubernetescrd', 'berth-berth-ovis-auth@kubernetescrd'],
     );
     assert.equal(ingress.spec.rules[0].host, 'ovis.kieffer.me');
     assert.deepEqual(ingress.spec.tls[0].hosts, ['ovis.kieffer.me']);

@@ -6,7 +6,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: berth-workspace-prune
-  namespace: dev
+  namespace: berth
 spec:
   schedule: "0 2 * * *"
   concurrencyPolicy: Forbid

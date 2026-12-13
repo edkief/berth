@@ -6,7 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-process.env.NAMESPACE = 'dev';
+process.env.NAMESPACE = 'berth';
 
 const {
     createBroker, bindingMessage, clampTtl, renderKubeconfig, kubeAccessPod, podPlace,

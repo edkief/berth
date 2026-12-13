@@ -825,15 +825,15 @@ berth-kube exec --ttl 15m --reason "check the pgpass file in pgadmin"
   hard cap in `config.js` that `KUBE_ACCESS_TTL_MAX` can lower but not raise.
   Default 15 min. Early revocation is deleting its `berth-kube-grant-*`
   Secret, or the pod; there is no revoke button.
-- **The ServiceAccounts live in `dev`**, because a token's bound object (the
-  grant Secret, owned by a pod in `dev`) must be in its ServiceAccount's
-  namespace. So anything that may create pods in `dev` could
+- **The ServiceAccounts live in `berth`**, because a token's bound object (the
+  grant Secret, owned by a pod in `berth`) must be in its ServiceAccount's
+  namespace. So anything that may create pods in `berth` could
   run as `berth-kube-admin`. Today that is only the dashboard; a test asserts the
   workspace pod template never names any of them, and keeps `automount` off.
 - **Accepted risk: the dashboard can mint cluster-admin.** Its one new right is
   a namespaced Role, `create` on `serviceaccounts/token` for exactly those four
   names (and `create` on Secrets, for the grants), but the approval check is in the dashboard's code, not the apiserver.
-  A compromised dashboard reaches past `dev`. That is why the whole feature is
+  A compromised dashboard reaches past `berth`. That is why the whole feature is
   opt-in (apply `kube-access.yaml`, create the Secret), and why the CIBA
   client is backchannel-only: its secret can start approvals, never sign anyone
   in.
@@ -1214,7 +1214,7 @@ cannot hold a URL or a branch with slashes). **There is no `state.json`** —
 Kubernetes is the source of truth, with a 30 s in-memory cache that is bypassed
 whenever a pod is `starting`/`terminating` or a write just happened.
 
-RBAC is a **namespaced Role** in `dev`. Two deliberate omissions:
+RBAC is a **namespaced Role** in `berth`. Two deliberate omissions:
 
 - **`pods/exec`** — the obvious way to run `df` in a workspace, and also a root
   shell into every workspace held by an internet-facing service. The in-pod
@@ -1285,7 +1285,7 @@ pod; a workspace started before it simply goes uncounted until replaced.
 ```bash
 cd dashboard && npm install
 npm test                                  # pure-function tests, no cluster needed
-NAMESPACE=dev node server.js              # runs against your kubeconfig
+NAMESPACE=berth node server.js              # runs against your kubeconfig
 
 ./docker-push.sh                          # both images (local/out-of-band)
 ./docker-push.sh dashboard --rollout      # one, then restart the dashboard

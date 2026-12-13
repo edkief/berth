@@ -27,7 +27,7 @@ REGISTRY="${REGISTRY:-registry.kieffer.me}"
 # build and a pipeline build produce byte-identical image references. See
 # .k8s-build.yaml -- keep the two in sync.
 REPO_NAME="${REPO_NAME:-berth}"
-NAMESPACE="${K8S_NAMESPACE:-dev}"
+NAMESPACE="${K8S_NAMESPACE:-berth}"
 DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
 
 TARGETS=()

@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { loadAllYaml } = require('@kubernetes/client-node');
 
-process.env.NAMESPACE = 'dev';
+process.env.NAMESPACE = 'berth';
 const cfg = require('../lib/config');
 const { execDeniedNamespaces } = require('../lib/kubeAccess');
 
@@ -33,7 +33,7 @@ test('the dashboard may mint tokens for the kube-access ServiceAccounts, create 
     }]);
     const binding = docs.find((d) => d.kind === 'RoleBinding');
     assert.strictEqual(binding.roleRef.kind, 'Role');
-    assert.deepEqual(binding.subjects, [{ kind: 'ServiceAccount', name: 'berth-dashboard', namespace: 'dev' }]);
+    assert.deepEqual(binding.subjects, [{ kind: 'ServiceAccount', name: 'berth-dashboard', namespace: 'berth' }]);
     assert.ok(!docs.some((d) => d.kind === 'ClusterRoleBinding'
         && d.subjects.some((s) => s.name === 'berth-dashboard')), 'nothing cluster-wide for the dashboard');
 });
@@ -42,11 +42,11 @@ test('each level is one ServiceAccount in the dashboard namespace, with exactly 
     const docs = load('kube-access.yaml');
     const sas = docs.filter((d) => d.kind === 'ServiceAccount');
     assert.deepStrictEqual(sas.map((s) => [s.metadata.name, s.metadata.namespace, s.automountServiceAccountToken]),
-        Object.values(cfg.kubeAccess.serviceAccounts).map((name) => [name, 'dev', false]));
+        Object.values(cfg.kubeAccess.serviceAccounts).map((name) => [name, 'berth', false]));
     const roles = {};
     for (const b of docs.filter((d) => d.kind === 'ClusterRoleBinding')) {
         assert.strictEqual(b.subjects.length, 1);
-        assert.strictEqual(b.subjects[0].namespace, 'dev');
+        assert.strictEqual(b.subjects[0].namespace, 'berth');
         (roles[b.subjects[0].name] ||= []).push(b.roleRef.name);
     }
     assert.deepStrictEqual(roles, {
@@ -158,7 +158,7 @@ test('a grant token is bound to a Secret the requesting Pod owns, never to the P
     const pod = { name: 'berth-editor-7d9f-abcde', uid: 'uid-e' };
     const secret = grantSecretManifest({ pod, access: 'admin', serviceAccount: 'berth-kube-admin' });
     assert.strictEqual(secret.kind, 'Secret');
-    assert.strictEqual(secret.metadata.namespace, 'dev');
+    assert.strictEqual(secret.metadata.namespace, 'berth');
     assert.strictEqual(secret.metadata.generateName, 'berth-kube-grant-');
     assert.deepStrictEqual(secret.metadata.ownerReferences, [{ apiVersion: 'v1', kind: 'Pod', name: pod.name, uid: pod.uid }]);
     assert.ok(!('data' in secret) && !('stringData' in secret), 'the Secret holds nothing; the token is never stored');

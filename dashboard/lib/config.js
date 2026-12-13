@@ -24,7 +24,7 @@ function detectNamespace() {
         return fs.readFileSync(
             '/var/run/secrets/kubernetes.io/serviceaccount/namespace', 'utf8').trim();
     } catch {
-        return env('NAMESPACE', 'dev');
+        return env('NAMESPACE', 'berth');
     }
 }
 

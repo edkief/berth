@@ -23,11 +23,11 @@
 #
 # The ServiceAccounts live in the dashboard's namespace because each token is
 # bound to a Secret owned by the requesting Pod, and a bound object must be in
-# the ServiceAccount's namespace. The cost: anything that may create pods in `dev`
+# the ServiceAccount's namespace. The cost: anything that may create pods in `berth`
 # could run one as berth-kube-admin. Today that is the dashboard alone, which
 # already holds the mint right below; keep it that way.
 #
-# `dev` is this repo's namespace, as in every manifest here. Deployed into
+# `berth` is this repo's namespace, as in every manifest here. Deployed into
 # another (a kustomization's `namespace:`), change ALL of them, including the
 # ClusterRoleBinding and RoleBinding subjects and the admission policy
 # binding's paramRef: a namespace transformer does not reliably rewrite those. A
@@ -37,28 +37,28 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: berth-kube-view
-  namespace: dev
+  namespace: berth
 automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: berth-kube-ops
-  namespace: dev
+  namespace: berth
 automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: berth-kube-exec
-  namespace: dev
+  namespace: berth
 automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: berth-kube-admin
-  namespace: dev
+  namespace: berth
 automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -72,7 +72,7 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: berth-kube-view
-    namespace: dev
+    namespace: berth
 ---
 # exec: what ops lacks to get inside a pod or reach its ports. `get` beside
 # `create` is for kubectl's WebSocket transport, which older API servers
@@ -98,7 +98,7 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: berth-kube-exec
-    namespace: dev
+    namespace: berth
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -111,7 +111,7 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: berth-kube-exec
-    namespace: dev
+    namespace: berth
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -124,7 +124,7 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: berth-kube-exec
-    namespace: dev
+    namespace: berth
 ---
 # Where exec is refused. exec into a pod is the rights of that pod: its Secrets,
 # and its ServiceAccount token. In these namespaces that would be the whole
@@ -142,7 +142,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: berth-kube-exec-protected
-  namespace: dev
+  namespace: berth
 data:
   namespaces: |
     kube-system
@@ -189,7 +189,7 @@ spec:
   validationActions: ["Deny"]
   paramRef:
     name: berth-kube-exec-protected
-    namespace: dev
+    namespace: berth
     # No list, no exec.
     parameterNotFoundAction: Deny
 ---
@@ -296,7 +296,7 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: berth-kube-ops
-    namespace: dev
+    namespace: berth
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -309,7 +309,7 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: berth-kube-ops
-    namespace: dev
+    namespace: berth
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -322,18 +322,18 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: berth-kube-admin
-    namespace: dev
+    namespace: berth
 ---
 # The dashboard's new rights: TokenRequest for exactly these four
 # ServiceAccounts, the Secrets those tokens are bound to, and the exec list. Still a namespaced Role, never a ClusterRole. It does make
 # the dashboard able to mint a cluster-admin token, so a compromised dashboard
-# reaches past `dev`; the approval it checks first is a check in its own code,
+# reaches past `berth`; the approval it checks first is a check in its own code,
 # not in the apiserver. Accepted, and the reason this file is opt-in.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: berth-dashboard-kube-access
-  namespace: dev
+  namespace: berth
 rules:
   - apiGroups: [""]
     resources: ["serviceaccounts/token"]
@@ -357,7 +357,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: berth-dashboard-kube-access
-  namespace: dev
+  namespace: berth
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -365,4 +365,4 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: berth-dashboard
-    namespace: dev
+    namespace: berth

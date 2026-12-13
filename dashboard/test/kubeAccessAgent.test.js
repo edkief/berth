@@ -339,12 +339,12 @@ test('berth-kube names the namespaces where exec is refused before and while ask
         for (const bad of [{}, { execDeniedNamespaces: 'x' }, { execDeniedNamespaces: ['a b'] }]) {
             assert.strictEqual((await s.call('POST', '/kube/info', bad)).status, 400);
         }
-        assert.strictEqual((await s.call('POST', '/kube/info', { execDeniedNamespaces: ['argocd', 'dev'] })).status, 200);
+        assert.strictEqual((await s.call('POST', '/kube/info', { execDeniedNamespaces: ['argocd', 'berth'] })).status, 200);
 
-        assert.match((await run(s.port, 'status')).out, /no request\nno exec: +argocd, dev/);
-        assert.match((await run(s.port, 'help')).out, /Protected namespaces[^]*argocd, dev/);
-        assert.deepStrictEqual(JSON.parse((await run(s.port, 'status', '--json')).out).execDeniedNamespaces, ['argocd', 'dev']);
-        assert.match((await run(s.port, 'exec', '--no-wait')).out, /Exec will be refused in: argocd, dev/);
+        assert.match((await run(s.port, 'status')).out, /no request\nno exec: +argocd, berth/);
+        assert.match((await run(s.port, 'help')).out, /Protected namespaces[^]*argocd, berth/);
+        assert.deepStrictEqual(JSON.parse((await run(s.port, 'status', '--json')).out).execDeniedNamespaces, ['argocd', 'berth']);
+        assert.match((await run(s.port, 'exec', '--no-wait')).out, /Exec will be refused in: argocd, berth/);
     } finally { s.server.close(); }
     const help = await run(1, 'help');
     assert.strictEqual(help.code, 0, 'help works without an agent');
