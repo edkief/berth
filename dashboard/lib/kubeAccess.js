@@ -33,7 +33,7 @@ const { BINDING_MESSAGE_MAX } = require('./ciba');
 // bindings.
 const LEVELS = {
     view: { label: 'VIEW (read-only)', grants: 'read-only, no Secrets' },
-    ops: { label: 'OPS (restart/scale)', grants: 'read-only, plus deleting pods and Jobs, and scaling' },
+    ops: { label: 'OPS (restart/scale)', grants: 'read-only, plus restarting and scaling workloads, and deleting pods and Jobs' },
     exec: { label: 'EXEC (into pods, restart/scale)', grants: 'ops, plus exec and port-forward into pods' },
     admin: { label: 'ADMIN (cluster-admin)', grants: 'cluster-admin' },
 };

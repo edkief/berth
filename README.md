@@ -233,7 +233,7 @@ error rather than an obvious misconfiguration.
   panel with the printed match code, or a passkey link). On approval the
   workspace gets a 10–30 minute token, bound to its pod, in `~/.kube/config`;
   the card shows it while it lasts. The levels are `view` (read-only), `ops`
-  (plus deleting pods and Jobs, and scaling), `exec` (plus exec and port-forward,
+  (plus restarting and scaling workloads, and deleting pods and Jobs), `exec` (plus exec and port-forward,
   except in protected namespaces, which `berth-kube status` lists) and `admin`
   (`cluster-admin`). Review the protected namespaces in `k8s/kube-access.yaml`
   for your cluster. `kubectl`,

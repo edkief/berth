@@ -7,7 +7,9 @@
 # bindings below -- the dashboard only picks which ServiceAccount to mint for.
 #
 #   berth-kube-view   -> view (cluster-wide; no Secrets)
-#   berth-kube-ops    -> view + delete/evict pods, delete Jobs, scale workloads
+#   berth-kube-ops    -> view + delete/evict pods, delete Jobs, scale workloads,
+#                        and `kubectl rollout restart` (a patch the API server
+#                        holds to that one annotation, with the second policy)
 #   berth-kube-exec   -> ops + exec, attach, port-forward, which the API server
 #                        refuses in the protected namespaces (the
 #                        ValidatingAdmissionPolicy below)
@@ -191,10 +193,11 @@ spec:
     # No list, no exec.
     parameterNotFoundAction: Deny
 ---
-# ops: restart and resize what is there, never change what runs. No create or
-# patch on a workload: a pod template can name any image, Secret or
-# ServiceAccount. That excludes `kubectl rollout restart`, which patches the
-# template; deleting the pods does the same job.
+# ops: restart and resize what is there, never change what runs: a pod template
+# can name any image, Secret or ServiceAccount. `patch` on the workloads below is
+# for `kubectl rollout restart` alone, and it is the berth-kube-restart-only
+# policy that holds it to that: never apply this role without the policy.
+# No `create`, and no `update`, which kubectl does not need for it.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -212,6 +215,75 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments/scale", "statefulsets/scale", "replicasets/scale"]
     verbs: ["patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets"]
+    verbs: ["patch"]
+---
+# RBAC cannot see which fields a patch changes, so this policy does: for ops and
+# for exec, which includes it, a workload may differ from the stored one only in
+# the pod template's restartedAt annotation, which is all `kubectl rollout
+# restart` sets. Each part is compared key by key, whatever the keys are, so a
+# field Kubernetes adds later is refused too. `set image`, `edit`, `apply` and
+# `rollout undo` stay with admin.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: berth-kube-restart-only
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments", "statefulsets", "daemonsets"]
+  matchConditions:
+    - name: berth-kube-ops-or-exec
+      expression: >-
+        request.userInfo.username.startsWith('system:serviceaccount:')
+        && (request.userInfo.username.endsWith(':berth-kube-ops')
+        || request.userInfo.username.endsWith(':berth-kube-exec'))
+  variables:
+    - name: before
+      expression: dyn(oldObject)
+    - name: after
+      expression: dyn(object)
+    # What is compared, and the keys each comparison leaves out: either the next
+    # entry covers them, or the API server maintains them.
+    - name: parts
+      expression: >-
+        [
+          {'a': variables.before.metadata, 'b': variables.after.metadata,
+           'skip': dyn(['annotations', 'generation', 'managedFields', 'resourceVersion'])},
+          {'a': has(variables.before.metadata.annotations) ? variables.before.metadata.annotations : dyn({}),
+           'b': has(variables.after.metadata.annotations) ? variables.after.metadata.annotations : dyn({}),
+           'skip': dyn(['deprecated.daemonset.template.generation'])},
+          {'a': variables.before.spec, 'b': variables.after.spec, 'skip': dyn(['template'])},
+          {'a': variables.before.spec.template, 'b': variables.after.spec.template, 'skip': dyn(['metadata'])},
+          {'a': variables.before.spec.template.metadata, 'b': variables.after.spec.template.metadata,
+           'skip': dyn(['annotations'])},
+          {'a': has(variables.before.spec.template.metadata.annotations)
+              ? variables.before.spec.template.metadata.annotations : dyn({}),
+           'b': has(variables.after.spec.template.metadata.annotations)
+              ? variables.after.spec.template.metadata.annotations : dyn({}),
+           'skip': dyn(['kubectl.kubernetes.io/restartedAt'])}
+        ]
+  validations:
+    - expression: >-
+        variables.parts.all(p,
+          p.a.all(k, k in p.skip || k in p.b)
+          && p.b.all(k, k in p.skip || (k in p.a && p.a[k] == p.b[k])))
+      message: >-
+        berth-kube ops and exec may only restart a workload (kubectl rollout restart)
+        or scale it; any other change needs berth-kube admin
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: berth-kube-restart-only
+spec:
+  policyName: berth-kube-restart-only
+  validationActions: ["Deny"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

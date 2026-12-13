@@ -773,7 +773,7 @@ berth-kube exec --ttl 15m --reason "check the pgpass file in pgadmin"
   | level | ServiceAccount | intent | grants |
   |---|---|---|---|
   | `view` | `berth-kube-view` | `berth-kube-read` | the `view` ClusterRole, cluster-wide: no Secrets |
-  | `ops` | `berth-kube-ops` | `berth-kube-ops` | `view` + delete/evict pods, delete Jobs, scale workloads |
+  | `ops` | `berth-kube-ops` | `berth-kube-ops` | `view` + delete/evict pods, delete Jobs, scale and `rollout restart` workloads |
   | `exec` | `berth-kube-exec` | `berth-kube-exec` | `ops` + exec, attach, port-forward, except in protected namespaces |
   | `admin` | `berth-kube-admin` | `berth-kube-admin` | `cluster-admin` |
 
@@ -805,11 +805,18 @@ berth-kube exec --ttl 15m --reason "check the pgpass file in pgadmin"
   what is enforced. The agent reports the list it holds with its request, so a
   change or a restarted agent is resent; until it has one it says *unknown*,
   never an empty list.
-- **`ops` never changes what runs.** No create or patch on a workload, because
-  a pod template can name any image, Secret or ServiceAccount. That rules out
-  `kubectl rollout restart` (a template patch); deleting the pods does the
-  same. It is not limited by namespace: it can disrupt `kube-system`, not
-  escalate from it.
+- **`ops` never changes what runs.** A pod template can name any image, Secret
+  or ServiceAccount, so changing one is a way to cluster-admin. But `kubectl
+  rollout restart` *is* a template patch, and RBAC cannot see fields. So the
+  role grants `patch` on Deployments, StatefulSets and DaemonSets, and a second
+  ValidatingAdmissionPolicy, `berth-kube-restart-only`, refuses it for `ops`
+  and `exec` unless the template's `restartedAt` annotation is the only
+  difference. It compares every key rather than listing known ones, so a new
+  Kubernetes field is refused by default. **The role is only safe with that
+  policy in place**: without it, `patch` is cluster-admin in two steps, so
+  never apply or keep one without the other. `set image`, `edit`, `apply` and
+  `rollout undo` stay in `admin`. `ops` is not limited by namespace: it can
+  disrupt `kube-system`, not escalate from it.
 - **The built-in `edit` role is not a level**, though it looks like the obvious
   middle: cluster-wide it can create a token for any ServiceAccount, so it is
   cluster-admin in one step. Reading Secrets and deleting PVCs/PVs also stay

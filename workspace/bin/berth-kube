@@ -3,7 +3,8 @@
 #
 #   berth-kube view [options]  read-only: get, describe, logs, events (no Secrets)
 #   berth-kube ops [options]   view + delete/evict pods, delete Jobs, scale
-#                              workloads (not `rollout restart`: delete the pods)
+#                              workloads, `kubectl rollout restart`; no other
+#                              change to a workload
 #   berth-kube exec [options]  ops + exec, attach and port-forward into pods,
 #                              except in the protected namespaces listed below
 #   berth-kube admin [options] everything (cluster-admin)

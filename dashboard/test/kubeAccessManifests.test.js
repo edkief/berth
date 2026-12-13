@@ -60,8 +60,9 @@ test('each level is one ServiceAccount in the dashboard namespace, with exactly 
 test('exec and ops add only what they are named for', () => {
     const rules = Object.fromEntries(load('kube-access.yaml').filter((d) => d.kind === 'ClusterRole')
         .map((r) => [r.metadata.name, r.rules]));
-    // Exact lists: anything that creates or patches a workload, or touches
-    // Secrets, RBAC or ServiceAccount tokens, is a way to cluster-admin.
+    // Exact lists: anything that creates a workload, or touches Secrets, RBAC
+    // or ServiceAccount tokens, is a way to cluster-admin. So is patching one,
+    // which the berth-kube-restart-only policy narrows (next test).
     assert.deepEqual(rules, {
         'berth-kube-exec': [
             { apiGroups: [''], resources: ['pods/exec', 'pods/attach', 'pods/portforward'], verbs: ['get', 'create'] },
@@ -71,14 +72,49 @@ test('exec and ops add only what they are named for', () => {
             { apiGroups: [''], resources: ['pods/eviction'], verbs: ['create'] },
             { apiGroups: ['batch'], resources: ['jobs'], verbs: ['delete'] },
             { apiGroups: ['apps'], resources: ['deployments/scale', 'statefulsets/scale', 'replicasets/scale'], verbs: ['patch', 'update'] },
+            { apiGroups: ['apps'], resources: ['deployments', 'statefulsets', 'daemonsets'], verbs: ['patch'] },
         ],
     });
 });
 
+test('whoever may patch a workload is held to rollout restart', () => {
+    const docs = load('kube-access.yaml');
+    const named = (kind, name) => docs.find((d) => d.kind === kind && d.metadata.name === name);
+    const policy = named('ValidatingAdmissionPolicy', 'berth-kube-restart-only');
+    const binding = named('ValidatingAdmissionPolicyBinding', 'berth-kube-restart-only');
+    assert.strictEqual(binding.spec.policyName, policy.metadata.name);
+    assert.deepEqual(binding.spec.validationActions, ['Deny']);
+    assert.ok(!binding.spec.matchResources, 'every namespace');
+    assert.strictEqual(policy.spec.failurePolicy, 'Fail');
+
+    const patch = named('ClusterRole', 'berth-kube-ops').rules
+        .find((r) => r.resources.includes('deployments'));
+    const [match] = policy.spec.matchConstraints.resourceRules;
+    assert.deepEqual(match.apiGroups, patch.apiGroups);
+    assert.deepEqual(match.resources, patch.resources, 'the policy covers what the role grants');
+    assert.ok(match.operations.includes('UPDATE'), 'a patch is admitted as UPDATE');
+
+    // Every ServiceAccount bound to the ops role, or its patch right is unbounded.
+    const holders = docs.filter((d) => d.kind === 'ClusterRoleBinding' && d.roleRef.name === 'berth-kube-ops')
+        .flatMap((b) => b.subjects.map((s) => s.name));
+    assert.deepStrictEqual(holders.sort(), ['berth-kube-exec', 'berth-kube-ops']);
+    for (const sa of holders) {
+        assert.ok(policy.spec.matchConditions[0].expression.includes(`.endsWith(':${sa}')`), sa);
+    }
+    // The only keys a comparison leaves out that nothing else compares.
+    const parts = policy.spec.variables.find((v) => v.name === 'parts').expression;
+    const skipped = [...parts.matchAll(/'skip': dyn\(\[([^\]]*)\]\)/g)].flatMap((m) => m[1].split(/,\s*/));
+    assert.deepStrictEqual(skipped, [
+        "'annotations'", "'generation'", "'managedFields'", "'resourceVersion'",
+        "'deprecated.daemonset.template.generation'",
+        "'template'", "'metadata'", "'annotations'", "'kubectl.kubernetes.io/restartedAt'",
+    ]);
+});
+
 test('the API server refuses everything exec adds in the protected namespaces', () => {
     const docs = load('kube-access.yaml');
-    const policy = docs.find((d) => d.kind === 'ValidatingAdmissionPolicy');
-    const binding = docs.find((d) => d.kind === 'ValidatingAdmissionPolicyBinding');
+    const policy = docs.find((d) => d.kind === 'ValidatingAdmissionPolicy' && d.metadata.name === 'berth-kube-exec-protected');
+    const binding = docs.find((d) => d.kind === 'ValidatingAdmissionPolicyBinding' && d.metadata.name === 'berth-kube-exec-protected');
     assert.strictEqual(binding.spec.policyName, policy.metadata.name);
     assert.deepEqual(binding.spec.validationActions, ['Deny']);
     assert.strictEqual(policy.spec.failurePolicy, 'Fail');
