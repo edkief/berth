@@ -24,7 +24,7 @@ function detectNamespace() {
         return fs.readFileSync(
             '/var/run/secrets/kubernetes.io/serviceaccount/namespace', 'utf8').trim();
     } catch {
-        return env('NAMESPACE', 'dev');
+        return env('NAMESPACE', 'berth');
     }
 }
 
@@ -59,14 +59,18 @@ const kubeAccess = {
     // The authz-proxy username asked to approve every request.
     loginHint: env('KUBE_ACCESS_LOGIN_HINT', ''),
     intents: {
-        ro: env('KUBE_ACCESS_INTENT_RO', 'berth-kube-read'),
-        rw: env('KUBE_ACCESS_INTENT_RW', 'berth-kube-admin'),
+        view: env('KUBE_ACCESS_INTENT_VIEW', 'berth-kube-read'),
+        ops: env('KUBE_ACCESS_INTENT_OPS', 'berth-kube-ops'),
+        exec: env('KUBE_ACCESS_INTENT_EXEC', 'berth-kube-exec'),
+        admin: env('KUBE_ACCESS_INTENT_ADMIN', 'berth-kube-admin'),
     },
     // In the dashboard's namespace (k8s/kube-access.yaml): a token
     // is bound to a pod-owned Secret, which must be in its ServiceAccount's namespace.
     serviceAccounts: {
-        ro: env('KUBE_ACCESS_SA_RO', 'berth-kube-ro'),
-        rw: env('KUBE_ACCESS_SA_RW', 'berth-kube-rw'),
+        view: env('KUBE_ACCESS_SA_VIEW', 'berth-kube-view'),
+        ops: env('KUBE_ACCESS_SA_OPS', 'berth-kube-ops'),
+        exec: env('KUBE_ACCESS_SA_EXEC', 'berth-kube-exec'),
+        admin: env('KUBE_ACCESS_SA_ADMIN', 'berth-kube-admin'),
     },
     ttlMin: KUBE_TTL_MIN,
     ttlDefault: kubeTtlDefault,

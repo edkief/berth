@@ -10,14 +10,14 @@ const assert = require('node:assert');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-process.env.NAMESPACE = 'dev';
+process.env.NAMESPACE = 'berth';
 
 const LIB = path.join(__dirname, '..', 'lib');
 
 function inChild(script, env) {
     return execFileSync(process.execPath, ['-e', script], {
         encoding: 'utf8',
-        env: { ...process.env, NAMESPACE: 'dev', ...env },
+        env: { ...process.env, NAMESPACE: 'berth', ...env },
     }).trim();
 }
 

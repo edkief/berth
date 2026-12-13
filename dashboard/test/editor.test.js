@@ -10,7 +10,7 @@ const path = require('node:path');
 
 const { loadAllYaml } = require('@kubernetes/client-node');
 
-process.env.NAMESPACE = 'dev';
+process.env.NAMESPACE = 'berth';
 
 const { editorHealth } = require('../../workspace/agent');
 const { buildWorkspacePodManifest, PRIORITY_CLASS } = require('../lib/podTemplate');

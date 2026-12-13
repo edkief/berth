@@ -642,6 +642,7 @@ if (cfg.kubeAccess.enabled) {
             listPods: k8s.listKubeAccessPods,
             getPod: k8s.getPod,
             mintToken: k8s.createServiceAccountToken,
+            execProtected: k8s.getExecProtected,
         },
         caData: kubeAccess.readCaData(),
     }).start();

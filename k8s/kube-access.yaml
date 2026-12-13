@@ -3,77 +3,341 @@
 # (k8s/secrets.example.yaml) and the authz-proxy intents
 # (k8s/kube-access-intents.example.yaml), then restart the dashboard.
 #
-# What a workspace can do with an approved token is decided HERE, by the two
+# What a workspace can do with an approved token is decided HERE, by the
 # bindings below -- the dashboard only picks which ServiceAccount to mint for.
 #
-#   berth-kube-ro  -> view (cluster-wide; no Secrets)
-#   berth-kube-rw  -> cluster-admin
+#   berth-kube-view   -> view (cluster-wide; no Secrets)
+#   berth-kube-ops    -> view + delete/evict pods, delete Jobs, scale workloads,
+#                        and `kubectl rollout restart` (a patch the API server
+#                        holds to that one annotation, with the second policy)
+#   berth-kube-exec   -> ops + exec, attach, port-forward, which the API server
+#                        refuses in the protected namespaces (the
+#                        ValidatingAdmissionPolicy below)
+#   berth-kube-admin  -> cluster-admin
+#
+# A ladder: each level includes the one before. exec includes ops because
+# "look inside, restart it, look again" is one task, and exec can already kill a
+# pod's main process; ops stays apart because a restart needs no way into a pod.
+# The built-in `edit` role is deliberately not a level: bound cluster-wide it
+# can create tokens for any ServiceAccount, berth-kube-admin included.
 #
 # The ServiceAccounts live in the dashboard's namespace because each token is
 # bound to a Secret owned by the requesting Pod, and a bound object must be in
-# the ServiceAccount's namespace. The cost: anything that may create pods in `dev`
-# could run one as berth-kube-rw. Today that is the dashboard alone, which
+# the ServiceAccount's namespace. The cost: anything that may create pods in `berth`
+# could run one as berth-kube-admin. Today that is the dashboard alone, which
 # already holds the mint right below; keep it that way.
 #
-# `dev` is this repo's namespace, as in every manifest here. Deployed into
+# `berth` is this repo's namespace, as in every manifest here. Deployed into
 # another (a kustomization's `namespace:`), change ALL of them, including the
-# ClusterRoleBinding and RoleBinding subjects: a namespace transformer does not
-# reliably rewrite subjects, and a binding naming the wrong namespace denies
-# the TokenRequest or grants nothing.
+# ClusterRoleBinding and RoleBinding subjects and the admission policy
+# binding's paramRef: a namespace transformer does not reliably rewrite those. A
+# binding naming the wrong namespace denies the TokenRequest or grants nothing;
+# a wrong paramRef refuses exec everywhere.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: berth-kube-ro
-  namespace: dev
+  name: berth-kube-view
+  namespace: berth
 automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: berth-kube-rw
-  namespace: dev
+  name: berth-kube-ops
+  namespace: berth
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: berth-kube-exec
+  namespace: berth
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: berth-kube-admin
+  namespace: berth
 automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: berth-kube-ro
+  name: berth-kube-view
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: view
 subjects:
   - kind: ServiceAccount
-    name: berth-kube-ro
-    namespace: dev
+    name: berth-kube-view
+    namespace: berth
+---
+# exec: what ops lacks to get inside a pod or reach its ports. `get` beside
+# `create` is for kubectl's WebSocket transport, which older API servers
+# authorize as `get`. Not pods/ephemeralcontainers (`kubectl debug`): that
+# can add a privileged container.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: berth-kube-exec
+rules:
+  - apiGroups: [""]
+    resources: ["pods/exec", "pods/attach", "pods/portforward"]
+    verbs: ["get", "create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: berth-kube-rw
+  name: berth-kube-exec-view
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view
+subjects:
+  - kind: ServiceAccount
+    name: berth-kube-exec
+    namespace: berth
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: berth-kube-exec-ops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: berth-kube-ops
+subjects:
+  - kind: ServiceAccount
+    name: berth-kube-exec
+    namespace: berth
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: berth-kube-exec
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: berth-kube-exec
+subjects:
+  - kind: ServiceAccount
+    name: berth-kube-exec
+    namespace: berth
+---
+# Where exec is refused. exec into a pod is the rights of that pod: its Secrets,
+# and its ServiceAccount token. In these namespaces that would be the whole
+# cluster, so the API server refuses exec, attach and port-forward there.
+#
+# KEEP THE LIST CURRENT: add every namespace whose pods run privileged, mount
+# the host, or hold a powerful ServiceAccount. One that is missing is open. One
+# name per line; a line starting with # is a comment. This ConfigMap's own
+# namespace is always protected, listed or not (the dashboard there can mint a
+# berth-kube-admin token).
+#
+# The dashboard reads this list too, and tells every workspace, so `berth-kube`
+# can say where exec will not work before anyone asks for it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: berth-kube-exec-protected
+  namespace: berth
+data:
+  namespaces: |
+    kube-system
+    argocd
+    authz-proxy
+    opshell
+---
+# RBAC cannot express "everywhere but", hence an admission policy. It applies to
+# berth-kube-exec alone, whatever namespace that ServiceAccount is deployed in.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: berth-kube-exec-protected
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CONNECT"]
+        resources: ["pods/exec", "pods/attach", "pods/portforward"]
+  matchConditions:
+    - name: berth-kube-exec
+      expression: >-
+        request.userInfo.username.startsWith('system:serviceaccount:')
+        && request.userInfo.username.endsWith(':berth-kube-exec')
+  validations:
+    - expression: >-
+        request.namespace != params.metadata.namespace
+        && !params.data.namespaces.split('\n').exists(n, n.trim() == request.namespace)
+      messageExpression: >-
+        'berth-kube exec is not allowed in the protected namespace ' + request.namespace
+        + ' (berth-kube status lists them; berth-kube admin is needed there)'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: berth-kube-exec-protected
+spec:
+  policyName: berth-kube-exec-protected
+  validationActions: ["Deny"]
+  paramRef:
+    name: berth-kube-exec-protected
+    namespace: berth
+    # No list, no exec.
+    parameterNotFoundAction: Deny
+---
+# ops: restart and resize what is there, never change what runs: a pod template
+# can name any image, Secret or ServiceAccount. `patch` on the workloads below is
+# for `kubectl rollout restart` alone, and it is the berth-kube-restart-only
+# policy that holds it to that: never apply this role without the policy.
+# No `create`, and no `update`, which kubectl does not need for it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: berth-kube-ops
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete"]
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale", "statefulsets/scale", "replicasets/scale"]
+    verbs: ["patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets"]
+    verbs: ["patch"]
+---
+# RBAC cannot see which fields a patch changes, so this policy does: for ops and
+# for exec, which includes it, a workload may differ from the stored one only in
+# the pod template's restartedAt annotation, which is all `kubectl rollout
+# restart` sets. Each part is compared key by key, whatever the keys are, so a
+# field Kubernetes adds later is refused too. `set image`, `edit`, `apply` and
+# `rollout undo` stay with admin.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: berth-kube-restart-only
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments", "statefulsets", "daemonsets"]
+  matchConditions:
+    - name: berth-kube-ops-or-exec
+      expression: >-
+        request.userInfo.username.startsWith('system:serviceaccount:')
+        && (request.userInfo.username.endsWith(':berth-kube-ops')
+        || request.userInfo.username.endsWith(':berth-kube-exec'))
+  variables:
+    - name: before
+      expression: dyn(oldObject)
+    - name: after
+      expression: dyn(object)
+    # What is compared, and the keys each comparison leaves out: either the next
+    # entry covers them, or the API server maintains them.
+    - name: parts
+      expression: >-
+        [
+          {'a': variables.before.metadata, 'b': variables.after.metadata,
+           'skip': dyn(['annotations', 'generation', 'managedFields', 'resourceVersion'])},
+          {'a': has(variables.before.metadata.annotations) ? variables.before.metadata.annotations : dyn({}),
+           'b': has(variables.after.metadata.annotations) ? variables.after.metadata.annotations : dyn({}),
+           'skip': dyn(['deprecated.daemonset.template.generation'])},
+          {'a': variables.before.spec, 'b': variables.after.spec, 'skip': dyn(['template'])},
+          {'a': variables.before.spec.template, 'b': variables.after.spec.template, 'skip': dyn(['metadata'])},
+          {'a': variables.before.spec.template.metadata, 'b': variables.after.spec.template.metadata,
+           'skip': dyn(['annotations'])},
+          {'a': has(variables.before.spec.template.metadata.annotations)
+              ? variables.before.spec.template.metadata.annotations : dyn({}),
+           'b': has(variables.after.spec.template.metadata.annotations)
+              ? variables.after.spec.template.metadata.annotations : dyn({}),
+           'skip': dyn(['kubectl.kubernetes.io/restartedAt'])}
+        ]
+  validations:
+    - expression: >-
+        variables.parts.all(p,
+          p.a.all(k, k in p.skip || k in p.b)
+          && p.b.all(k, k in p.skip || (k in p.a && p.a[k] == p.b[k])))
+      message: >-
+        berth-kube ops and exec may only restart a workload (kubectl rollout restart)
+        or scale it; any other change needs berth-kube admin
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: berth-kube-restart-only
+spec:
+  policyName: berth-kube-restart-only
+  validationActions: ["Deny"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: berth-kube-ops-view
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view
+subjects:
+  - kind: ServiceAccount
+    name: berth-kube-ops
+    namespace: berth
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: berth-kube-ops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: berth-kube-ops
+subjects:
+  - kind: ServiceAccount
+    name: berth-kube-ops
+    namespace: berth
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: berth-kube-admin
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: cluster-admin
 subjects:
   - kind: ServiceAccount
-    name: berth-kube-rw
-    namespace: dev
+    name: berth-kube-admin
+    namespace: berth
 ---
-# The dashboard's new rights: TokenRequest for exactly these two
-# ServiceAccounts, and the Secrets those tokens are bound to. Still a namespaced Role, never a ClusterRole. It does make
+# The dashboard's new rights: TokenRequest for exactly these four
+# ServiceAccounts, the Secrets those tokens are bound to, and the exec list. Still a namespaced Role, never a ClusterRole. It does make
 # the dashboard able to mint a cluster-admin token, so a compromised dashboard
-# reaches past `dev`; the approval it checks first is a check in its own code,
+# reaches past `berth`; the approval it checks first is a check in its own code,
 # not in the apiserver. Accepted, and the reason this file is opt-in.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: berth-dashboard-kube-access
-  namespace: dev
+  namespace: berth
 rules:
   - apiGroups: [""]
     resources: ["serviceaccounts/token"]
-    resourceNames: ["berth-kube-ro", "berth-kube-rw"]
+    resourceNames: ["berth-kube-view", "berth-kube-ops", "berth-kube-exec", "berth-kube-admin"]
     verbs: ["create"]
   # Each grant's token is bound to a Secret the dashboard creates, owned by
   # the requesting Pod (the apiserver will not bind a token to a Pod running
@@ -83,12 +347,17 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create"]
+  # Where exec is refused, to tell the workspaces. Read only.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["berth-kube-exec-protected"]
+    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: berth-dashboard-kube-access
-  namespace: dev
+  namespace: berth
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -96,4 +365,4 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: berth-dashboard
-    namespace: dev
+    namespace: berth

@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-process.env.NAMESPACE = 'dev';
+process.env.NAMESPACE = 'berth';
 
 const { repoId, workspaceKey, repoFullName } = require('../lib/workspaceKey');
 const { workspaceId, isWorkspaceId, slug } = require('../lib/naming');

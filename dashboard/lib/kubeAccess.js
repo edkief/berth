@@ -8,8 +8,8 @@ const { BINDING_MESSAGE_MAX } = require('./ciba');
  * Approved, short-lived kubectl access for a workspace.
  *
  * A workspace holds no cluster credential (automountServiceAccountToken is
- * off). When an agent needs one, `berth-kube ro|rw` in the pod queues a request
- * with the in-pod agent. This broker, in the dashboard, finds it by polling
+ * off). When an agent needs one, `berth-kube view|ops|exec|admin` in the pod
+ * queues a request with the in-pod agent. This broker, in the dashboard, finds it by polling
  * each running workspace's agent -- the workspace never calls the dashboard,
  * so there is no new network path into it and no pod to authenticate: the
  * requester is the pod that was polled. Then:
@@ -21,15 +21,25 @@ const { BINDING_MESSAGE_MAX } = require('./ciba');
  *   2. the match code goes back to the pod, for the scriptlet to print;
  *   3. an approval is acted on only once its token verifies (signature,
  *      issuer, audience, typ, expiry, intent, binding-message hash);
- *   4. TokenRequest mints a token for a fixed ServiceAccount (view, or
- *      cluster-admin), bound to the requesting Pod, and the kubeconfig is
- *      handed to the agent, which writes ~/.kube/config.
+ *   4. TokenRequest mints a token for that level's fixed ServiceAccount,
+ *      bound to the requesting Pod, and the kubeconfig is handed to the
+ *      agent, which writes ~/.kube/config.
  *
  * What the token may do is decided by k8s/kube-access.yaml, never here.
  */
 
-const ACCESS = ['ro', 'rw'];
-const ACCESS_LABEL = { ro: 'read-only (view)', rw: 'READ-WRITE (cluster-admin)' };
+// The access levels, each including the one before: `label` leads the approval message, `grants` describes a
+// live grant in the UI. What each may really do is its ServiceAccount's
+// bindings.
+const LEVELS = {
+    view: { label: 'VIEW (read-only)', grants: 'read-only, no Secrets' },
+    ops: { label: 'OPS (restart/scale)', grants: 'read-only, plus restarting and scaling workloads, and deleting pods and Jobs' },
+    exec: { label: 'EXEC (into pods, restart/scale)', grants: 'ops, plus exec and port-forward into pods' },
+    admin: { label: 'ADMIN (cluster-admin)', grants: 'cluster-admin' },
+};
+// The levels' names before #39. A workspace keeps its image until it is
+// replaced, so its agent may still ask for, and report, these.
+const LEGACY_ACCESS = { ro: 'view', rw: 'admin' };
 const SA_CA_PATH = '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt';
 const ANN_REPO = 'berth.kieffer.me/repo-full-name';
 const ANN_BRANCH = 'berth.kieffer.me/branch';
@@ -53,6 +63,25 @@ function truncate(text, max) {
     return chars.length <= max ? text : chars.slice(0, max).join('').trimEnd();
 }
 
+/** A level's current name, or null for something that is not a level. */
+function normalizeAccess(access) {
+    if (typeof access !== 'string') return null;
+    const name = Object.hasOwn(LEGACY_ACCESS, access) ? LEGACY_ACCESS[access] : access;
+    return Object.hasOwn(LEVELS, name) ? name : null;
+}
+
+/**
+ * Pure: the namespaces where the API server refuses exec, from the ConfigMap
+ * its admission policy reads (k8s/kube-access.yaml), as that policy reads it:
+ * one name per line, plus the ConfigMap's own namespace. Null without one.
+ */
+function execDeniedNamespaces(configMap) {
+    const list = configMap?.data?.namespaces;
+    if (typeof list !== 'string') return null;
+    const names = list.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+    return [...new Set([configMap.metadata.namespace, ...names])].sort();
+}
+
 /** Seconds, clamped to [ttlMin, ttlMax]; a missing or bad value is the default. */
 function clampTtl(requested, { ttlMin, ttlDefault, ttlMax }) {
     const n = Number(requested);
@@ -70,7 +99,7 @@ function clampTtl(requested, { ttlMin, ttlDefault, ttlMax }) {
 function bindingMessage({ access, ttlSeconds, repo, branch, place, reason }) {
     const minutes = Math.round(ttlSeconds / 60);
     const where = clean(place || `${repo || '?'}@${branch || '?'}`);
-    const head = truncate(clean(`Berth kubectl ${ACCESS_LABEL[access]} ${minutes}m · ${where}`), BINDING_MESSAGE_MAX);
+    const head = truncate(clean(`Berth kubectl ${LEVELS[access].label} ${minutes}m · ${where}`), BINDING_MESSAGE_MAX);
     const why = clean(reason);
     return why ? truncate(`${head} · ${why}`, BINDING_MESSAGE_MAX) : head;
 }
@@ -123,7 +152,7 @@ function readCaData(file = SA_CA_PATH) {
  * @param {object} deps.config     cfg.kubeAccess
  * @param {object} deps.ciba       createCibaClient() result
  * @param {object} deps.agent      { get(ip, path), post(ip, path, body) } -> {status, body} | null
- * @param {object} deps.cluster    { listPods(), getPod(name), mintToken(sa, {expirationSeconds, pod}) }
+ * @param {object} deps.cluster    { listPods(), getPod(name), mintToken(sa, {expirationSeconds, pod}), execProtected() }
  * @param {string|null} deps.caData
  */
 function createBroker({ config, ciba, agent, cluster, caData = null, log = console }) {
@@ -133,6 +162,32 @@ function createBroker({ config, ciba, agent, cluster, caData = null, log = conso
     const active = new Map();
     const handled = new Map();
     const HANDLED_TTL_MS = 15 * 60_000;
+    // Where exec is refused, as last read; null until a read succeeds.
+    let execDenied = null;
+    let execDeniedAt = -Infinity;
+    const EXEC_DENIED_TTL_MS = 60_000;
+
+    async function refreshExecDenied(now = Date.now()) {
+        if (now - execDeniedAt < EXEC_DENIED_TTL_MS) return;
+        execDeniedAt = now;
+        try {
+            execDenied = execDeniedNamespaces(await cluster.execProtected());
+        } catch (err) {
+            log.warn?.(`[kube-access] reading the exec protected list failed: ${err.message}`);
+        }
+    }
+
+    /**
+     * Tell a workspace where exec will be refused, so `berth-kube` can say so
+     * before it is asked for. The agent reports the list it holds with its
+     * request, so a restarted agent or a changed list is resent. One that
+     * reports none at all predates this and is left alone.
+     */
+    async function shareExecDenied(ip, held) {
+        if (held === undefined || !execDenied) return;
+        if (JSON.stringify(held) === JSON.stringify(execDenied)) return;
+        await agent.post(ip, '/kube/info', { execDeniedNamespaces: execDenied });
+    }
 
     function forget(now = Date.now()) {
         for (const [k, at] of handled) if (now - at > HANDLED_TTL_MS) handled.delete(k);
@@ -150,8 +205,8 @@ function createBroker({ config, ciba, agent, cluster, caData = null, log = conso
             return update(ip, id, { state, message });
         };
 
-        if (!ACCESS.includes(req.access)) return fail('error', `unknown access level ${req.access}`);
-        const access = req.access;
+        const access = normalizeAccess(req.access);
+        if (!access) return fail('error', `unknown access level ${req.access}`);
         const ttlSeconds = clampTtl(req.ttlSeconds, config);
         const message = bindingMessage({ access, ttlSeconds, place: podPlace(pod), reason: req.reason });
         const intent = config.intents[access];
@@ -227,6 +282,7 @@ function createBroker({ config, ciba, agent, cluster, caData = null, log = conso
             log.warn?.(`[kube-access] listing pods failed: ${err.message}`);
             return;
         }
+        await refreshExecDenied();
         await Promise.all(pods.map(async (pod) => {
             const ip = pod.status?.podIP;
             const uid = pod.metadata?.uid;
@@ -234,6 +290,7 @@ function createBroker({ config, ciba, agent, cluster, caData = null, log = conso
             if (!kubeAccessPod(pod)) return;
             const res = await agent.get(ip, '/kube/request');
             const req = res && res.status === 200 ? res.body : null;
+            if (req) await shareExecDenied(ip, req.execDeniedNamespaces);
             if (!req || req.state !== 'queued' || !REQUEST_ID.test(String(req.id))) return;
             const key = `${uid}/${req.id}`;
             if (active.has(key) || handled.has(key)) return;
@@ -261,5 +318,6 @@ function createBroker({ config, ciba, agent, cluster, caData = null, log = conso
 }
 
 module.exports = {
-    createBroker, bindingMessage, clampTtl, renderKubeconfig, readCaData, kubeAccessPod, podPlace, ACCESS,
+    createBroker, bindingMessage, clampTtl, renderKubeconfig, readCaData, kubeAccessPod, podPlace,
+    normalizeAccess, execDeniedNamespaces, LEVELS,
 };

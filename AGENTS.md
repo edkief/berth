@@ -106,7 +106,7 @@ which is the reason this design replaced the previous single-pod one.
 | `k8s/dashboard.yaml` | SA, Role, RoleBinding, PVC, PriorityClass, ResourceQuotas, Deployment, Service, Ingress |
 | `dashboard/lib/kubeAccess.js` + `lib/ciba.js` | The kubectl-access broker: polls workspace agents for a request, runs authz-proxy's CIBA approval (via `@authz-proxy/sdk`), verifies it, mints a token that dies with the pod |
 | `workspace/kube-access.js` + `workspace/bin/berth-kube` | The in-pod half: the agent's `/kube/*` endpoints and the scriptlet that calls them |
-| `k8s/kube-access.yaml` + `k8s/kube-access-intents.example.yaml` | The two ServiceAccounts and what they may do, the dashboard's TokenRequest right, and the authz-proxy intents |
+| `k8s/kube-access.yaml` + `k8s/kube-access-intents.example.yaml` | The ServiceAccount per access level and what it may do, where `exec` is refused, the dashboard's TokenRequest right, and the authz-proxy intents |
 | `dashboard/.env.example` | Every dashboard setting; a test asserts it matches `lib/config.js` |
 | `workspace/.env.example` | The dashboard→pod env contract; a test asserts it matches `lib/podTemplate.js` |
 | `docs/codex-migration.md` | The assessment behind the Codex UI's design (auth model, why remote control doesn't port); kept as background, not current status |
@@ -717,23 +717,23 @@ here proxies into it: the caller talks to its runner.
 
 A workspace has no cluster access: `automountServiceAccountToken: false`, and
 nothing hands it a credential. On the occasion an agent needs one,
-`berth-kube ro|rw` asks, **you approve it in authz-proxy**, and the workspace
-gets a short-lived token. Off unless the dashboard has `KUBE_ACCESS_*`
+`berth-kube view|ops|exec|admin` asks, **you approve it in authz-proxy**, and
+the workspace gets a short-lived token. Off unless the dashboard has `KUBE_ACCESS_*`
 (normally from the optional Secret `berth-kube-access`); takes effect for
 workspaces started afterwards. authz-proxy needs no code change: it is its
 backchannel (CIBA) approval over PrivilegedIntents
 (`authz-proxy/docs/STEP_UP_APPROVAL.md`, *Backchannel*).
 
 ```
-berth-kube rw --ttl 15m --reason "roll back payments-api"
+berth-kube exec --ttl 15m --reason "check the pgpass file in pgadmin"
   → agent :7682 POST /kube/request          (queued, in memory)
   ← dashboard polls GET /kube/request        (every KUBE_ACCESS_POLL_MS)
-  → authz-proxy POST /api/auth/bc-authorize  (intent berth-kube-admin)
+  → authz-proxy POST /api/auth/bc-authorize  (intent berth-kube-exec)
   → agent: pending + match code              (berth-kube prints it)
     … you approve: push / pending-approvals panel / passkey link …
   ← authz-proxy /api/auth/token → approval JWT, verified
   → Secret berth-kube-grant-*, owned by the Pod
-  → TokenRequest berth-kube-rw, bound to that Secret, 10–30 min
+  → TokenRequest berth-kube-exec, bound to that Secret, 10–30 min
   → agent: approved + kubeconfig             (~/.kube/config, 0600)
 ```
 
@@ -759,30 +759,81 @@ berth-kube rw --ttl 15m --reason "roll back payments-api"
   so the hash it signs is the one verified.
 - **Nothing is minted before the approval verifies** (`ciba.js` `verify()`): RS256 against authz-proxy's JWKS, `iss`
   (`KUBE_ACCESS_ISSUER`, its `NEXTAUTH_URL`), `aud` = our client id, `typ`
-  `step-up-approval+jwt`, `exp`, the **intent** (a read approval cannot mint
-  read-write), and the **binding-message hash**. The CIBA calls and this
+  `step-up-approval+jwt`, `exp`, the **intent** (an approval for one level
+  cannot mint another), and the **binding-message hash**. The CIBA calls and this
   verification are authz-proxy's own SDK (`@authz-proxy/sdk/backchannel`,
   from `npm.kieffer.me` via `dashboard/.npmrc`), not a copy: the token format
   is authz-proxy's to evolve. `ciba.js` only adapts it (denial and expiry as
   results, network blips retried), and a test holds every binding message to
   the SDK's `sanitizeBindingMessage()`, which refuses one it would change.
-- **What a token can do is IaC**, `k8s/kube-access.yaml`: `berth-kube-ro` →
-  `view` (cluster-wide, no Secrets), `berth-kube-rw` → `cluster-admin`. The
-  dashboard only chooses which of the two to mint for. Change a binding there,
-  never in code.
+- **What a token can do is IaC**, `k8s/kube-access.yaml`. The dashboard only
+  chooses which ServiceAccount to mint for; change a binding there, never in
+  code. One ServiceAccount and one intent per level:
+
+  | level | ServiceAccount | intent | grants |
+  |---|---|---|---|
+  | `view` | `berth-kube-view` | `berth-kube-read` | the `view` ClusterRole, cluster-wide: no Secrets |
+  | `ops` | `berth-kube-ops` | `berth-kube-ops` | `view` + delete/evict pods, delete Jobs, scale and `rollout restart` workloads |
+  | `exec` | `berth-kube-exec` | `berth-kube-exec` | `ops` + exec, attach, port-forward, except in protected namespaces |
+  | `admin` | `berth-kube-admin` | `berth-kube-admin` | `cluster-admin` |
+
+  It is a ladder, each level including the one before, because a new grant
+  replaces the current one: were `exec` without `ops`, "look inside, restart it,
+  look again" would cost three approvals. `exec` can already kill a pod's main
+  process, so that adds little; `ops` stays apart because a restart needs no way
+  into a pod. `view` and `admin` were `ro` and `rw` until #39: the CLI keeps
+  those as aliases, and `normalizeAccess()` accepts them from workspaces still
+  on an older image. The levels are named in `LEVELS` (`lib/kubeAccess.js`)
+  and `ACCESS` (`workspace/kube-access.js`); a test holds them equal.
+- **`exec` is only as small as its protected list.** Exec into a pod is that
+  pod's rights: its mounted Secrets and its ServiceAccount token. Into the
+  dashboard's, that is a `berth-kube-admin` token. So the API server refuses
+  exec, attach and port-forward for `berth-kube-exec` in the namespaces listed
+  in the ConfigMap `berth-kube-exec-protected`, through a
+  ValidatingAdmissionPolicy that takes it as its parameter (Kubernetes 1.30+;
+  RBAC has no "everywhere but"). The ConfigMap's own namespace, the
+  dashboard's, is always protected, and a missing ConfigMap refuses exec
+  everywhere. A namespace missing *from* the list is open: add every one whose
+  pods run privileged, mount the host or hold a powerful ServiceAccount. What
+  is left is accepted: an `exec` token still reaches whatever any other pod
+  can. `pods/ephemeralcontainers` (`kubectl debug`) is not in it: it can add a
+  privileged container.
+- **Agents see that list before they ask.** The dashboard reads the same
+  ConfigMap (a `get` on that one name, cached 60 s) and the broker posts it to
+  each agent's `/kube/info`; `berth-kube help`, `status` (`execDeniedNamespaces`
+  with `--json`) and an `exec` request show it. One source, so what is shown is
+  what is enforced. The agent reports the list it holds with its request, so a
+  change or a restarted agent is resent; until it has one it says *unknown*,
+  never an empty list.
+- **`ops` never changes what runs.** A pod template can name any image, Secret
+  or ServiceAccount, so changing one is a way to cluster-admin. But `kubectl
+  rollout restart` *is* a template patch, and RBAC cannot see fields. So the
+  role grants `patch` on Deployments, StatefulSets and DaemonSets, and a second
+  ValidatingAdmissionPolicy, `berth-kube-restart-only`, refuses it for `ops`
+  and `exec` unless the template's `restartedAt` annotation is the only
+  difference. It compares every key rather than listing known ones, so a new
+  Kubernetes field is refused by default. **The role is only safe with that
+  policy in place**: without it, `patch` is cluster-admin in two steps, so
+  never apply or keep one without the other. `set image`, `edit`, `apply` and
+  `rollout undo` stay in `admin`. `ops` is not limited by namespace: it can
+  disrupt `kube-system`, not escalate from it.
+- **The built-in `edit` role is not a level**, though it looks like the obvious
+  middle: cluster-wide it can create a token for any ServiceAccount, so it is
+  cluster-admin in one step. Reading Secrets and deleting PVCs/PVs also stay
+  in `admin`.
 - **Lifetime: 10 to 30 minutes.** 600 s is TokenRequest's minimum; 1800 s is a
   hard cap in `config.js` that `KUBE_ACCESS_TTL_MAX` can lower but not raise.
   Default 15 min. Early revocation is deleting its `berth-kube-grant-*`
   Secret, or the pod; there is no revoke button.
-- **The ServiceAccounts live in `dev`**, because a token's bound object (the
-  grant Secret, owned by a pod in `dev`) must be in its ServiceAccount's
-  namespace. So anything that may create pods in `dev` could
-  run as `berth-kube-rw`. Today that is only the dashboard; a test asserts the
-  workspace pod template never names either SA, and keeps `automount` off.
+- **The ServiceAccounts live in `berth`**, because a token's bound object (the
+  grant Secret, owned by a pod in `berth`) must be in its ServiceAccount's
+  namespace. So anything that may create pods in `berth` could
+  run as `berth-kube-admin`. Today that is only the dashboard; a test asserts the
+  workspace pod template never names any of them, and keeps `automount` off.
 - **Accepted risk: the dashboard can mint cluster-admin.** Its one new right is
-  a namespaced Role, `create` on `serviceaccounts/token` for exactly those two
+  a namespaced Role, `create` on `serviceaccounts/token` for exactly those four
   names (and `create` on Secrets, for the grants), but the approval check is in the dashboard's code, not the apiserver.
-  A compromised dashboard reaches past `dev`. That is why the whole feature is
+  A compromised dashboard reaches past `berth`. That is why the whole feature is
   opt-in (apply `kube-access.yaml`, create the Secret), and why the CIBA
   client is backchannel-only: its secret can start approvals, never sign anyone
   in.
@@ -795,14 +846,14 @@ berth-kube rw --ttl 15m --reason "roll back payments-api"
   `~/.kube/config` atomically (0600, dir 0700), backs up a kubeconfig it did not
   write, deletes its own at expiry if unchanged, and reports
   `kube: {access, expiresAt}` in `/healthz`. The card shows that as a
-  *kubectl rw · until 14:32* chip (red for rw), so a live grant is never
+  *kubectl exec · until 14:32* chip (red for admin), so a live grant is never
   invisible. One request at a time; one nobody picks up expires after 10 min
   (`STALE_MS`).
 - **`berth-kube`** (bash, curl and jq) exits 0 approved, 2 denied, 3 expired
   unanswered, 4 not enabled, 5 a request already waiting, 1 otherwise.
   `kubectl`, `helm` and `k9s` are in the image, pinned by version and sha256.
   It is written to be driven by an agent as well as typed:
-  - **The match code without the wait.** `ro|rw` blocks until the answer, and
+  - **The match code without the wait.** Asking blocks until the answer, and
     an agent's foreground command shows its output only at exit, so the code
     it must relay would stay hidden until nobody needs it. `--print-code`
     exits 0 once the code is printed, and `berth-kube wait` then blocks for the
@@ -814,7 +865,7 @@ berth-kube rw --ttl 15m --reason "roll back payments-api"
     `grant-expired` once an approved grant is past `expiresAt`
     (`publicView()`), distinct from `expired` (nobody answered); `wait` on it
     exits 1.
-  - **`--json`** (`status`, `wait`, `ro`, `rw`): stdout carries only the
+  - **`--json`** (`status`, `wait` and the levels): stdout carries only the
     agent's view of the request, one JSON line per state change; prose and
     errors go to stderr.
 - **Workspaces, and the standalone editor if it opts in.** The broker polls
@@ -1163,7 +1214,7 @@ cannot hold a URL or a branch with slashes). **There is no `state.json`** —
 Kubernetes is the source of truth, with a 30 s in-memory cache that is bypassed
 whenever a pod is `starting`/`terminating` or a write just happened.
 
-RBAC is a **namespaced Role** in `dev`. Two deliberate omissions:
+RBAC is a **namespaced Role** in `berth`. Two deliberate omissions:
 
 - **`pods/exec`** — the obvious way to run `df` in a workspace, and also a root
   shell into every workspace held by an internet-facing service. The in-pod
@@ -1177,10 +1228,11 @@ ingress auth middleware.
 
 With kubectl access applied (`k8s/kube-access.yaml`), the dashboard also holds
 a second namespaced Role: `create` on `serviceaccounts/token`, limited by
-`resourceNames` to `berth-kube-ro` and `berth-kube-rw`, and `create` on
+`resourceNames` to the four `berth-kube-*` level accounts, and `create` on
 Secrets (each token is bound to one, owned by the requesting pod; `create`
-cannot be narrowed by name, and adds little to `create pods`). Those two are bound
-cluster-wide (`view`, `cluster-admin`): the ClusterRoleBindings are theirs,
+cannot be narrowed by name, and adds little to `create pods`), and `get` on the
+one ConfigMap listing where `exec` is refused. Those four are bound
+cluster-wide (up to `cluster-admin`): the ClusterRoleBindings are theirs,
 never the dashboard's. See *kubectl access*.
 
 **The quota counts workspace pods only.** A ResourceQuota cannot select by
@@ -1233,7 +1285,7 @@ pod; a workspace started before it simply goes uncounted until replaced.
 ```bash
 cd dashboard && npm install
 npm test                                  # pure-function tests, no cluster needed
-NAMESPACE=dev node server.js              # runs against your kubeconfig
+NAMESPACE=berth node server.js              # runs against your kubeconfig
 
 ./docker-push.sh                          # both images (local/out-of-band)
 ./docker-push.sh dashboard --rollout      # one, then restart the dashboard

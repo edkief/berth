@@ -77,9 +77,12 @@ design.
 
 ## Installation
 
-### 1. Secrets
+### 1. Namespace and secrets
+
+The manifests deploy into the `berth` namespace.
 
 ```bash
+kubectl create namespace berth
 cp k8s/secrets.example.yaml k8s/secrets.yaml   # gitignored
 ```
 
@@ -87,11 +90,11 @@ Fill in the GitHub key/PAT and both sets of S3 credentials, then apply. Or
 create them directly:
 
 ```bash
-kubectl create secret generic github-ssh-key -n dev \
+kubectl create secret generic github-ssh-key -n berth \
   --from-file=id_rsa=$HOME/.ssh/id_rsa \
   --from-literal=github_token=ghp_yourtoken
 
-kubectl create secret generic claude-config-s3-rw -n dev \
+kubectl create secret generic claude-config-s3-rw -n berth \
   --from-literal=S3_ENDPOINT=https://s3.example.com \
   --from-literal=S3_BUCKET=claude-config \
   --from-literal=S3_ACCESS_KEY_ID=... \
@@ -132,7 +135,7 @@ default branch. Override with `REGISTRY=...` / `REPO_NAME=...`.
 | `WORKSPACE_STORAGE_CLASS` | `truenas-iscsi-ssd` | dashboard env |
 | `WORKSPACE_IMAGE` | `registry.kieffer.me/berth/workspace:latest` | dashboard env |
 | `REPO_NAME` | `berth` | `docker-push.sh` (must match the repo name) |
-| `K8S_NAMESPACE` | `dev` | `docker-push.sh --rollout` target |
+| `K8S_NAMESPACE` | `berth` | `docker-push.sh --rollout` target |
 | `DEFAULT_BRANCH` | `main` | branch that may tag `:latest` |
 | `MAX_WORKSPACES` | `4` | dashboard env |
 | `FILES_ENABLE` | `1` | dashboard env (filebrowser sidecar) |
@@ -159,8 +162,8 @@ Verify RBAC before anything else — a missing Role is the most common first
 failure (the UI will tell you, but this is faster):
 
 ```bash
-kubectl auth can-i create pods -n dev \
-  --as=system:serviceaccount:dev:berth-dashboard
+kubectl auth can-i create pods -n berth \
+  --as=system:serviceaccount:berth:berth-dashboard
 ```
 
 ### 5. Seed the shared Claude config
@@ -227,12 +230,16 @@ error rather than an obvious misconfiguration.
   for a native phone client such as Termius or Blink; `scp`/`rsync`/sftp work
   too. Exposing the port is up to your cluster manifests.
 - **kubectl** — workspaces have no cluster access by default. With kube access
-  set up (`k8s/kube-access.yaml`, the `berth-kube-access` Secret, and two
-  PrivilegedIntents in authz-proxy), `berth-kube ro` or `berth-kube rw` in a
+  set up (`k8s/kube-access.yaml`, the `berth-kube-access` Secret, and a
+  PrivilegedIntent per level in authz-proxy), `berth-kube <level>` in a
   workspace asks authz-proxy to have you approve it (push, the pending-approvals
   panel with the printed match code, or a passkey link). On approval the
-  workspace gets a 10–30 minute token, `view` or `cluster-admin`, bound to its
-  pod, in `~/.kube/config`; the card shows it while it lasts. `kubectl`,
+  workspace gets a 10–30 minute token, bound to its pod, in `~/.kube/config`;
+  the card shows it while it lasts. The levels are `view` (read-only), `ops`
+  (plus restarting and scaling workloads, and deleting pods and Jobs), `exec` (plus exec and port-forward,
+  except in protected namespaces, which `berth-kube status` lists) and `admin`
+  (`cluster-admin`). Review the protected namespaces in `k8s/kube-access.yaml`
+  for your cluster. `kubectl`,
   `helm` and `k9s` are in the image.
 - **Open Claude** appears once the workspace's Claude Remote session has
   actually printed a `claude.ai/code` link in its pane — the card links straight
@@ -252,7 +259,7 @@ error rather than an obvious misconfiguration.
 cd dashboard
 npm install
 npm test                        # pure-function tests, no cluster
-NAMESPACE=dev node server.js    # runs against your kubeconfig
+NAMESPACE=berth node server.js    # runs against your kubeconfig
 ```
 
 Every setting is documented in `dashboard/.env.example` (and

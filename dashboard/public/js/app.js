@@ -172,9 +172,9 @@ async function loadEditor() {
   kube.hidden = !editor.kube;
   if (editor.kube) {
     const until = new Date(editor.kube.expiresAt);
-    kube.className = `kube-grant kube-grant--${editor.kube.access === 'rw' ? 'rw' : 'ro'}`;
+    kube.className = `kube-grant kube-grant--${editor.kube.access}`;
     kube.textContent = `editor kubectl ${editor.kube.access} · until ${until.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-    kube.title = `Approved kubectl access in the editor (${editor.kube.access === 'rw' ? 'cluster-admin' : 'view'}) until ${until.toLocaleString()}`;
+    kube.title = `Approved kubectl access in the editor (${editor.kube.grants}) until ${until.toLocaleString()}`;
   }
   // Its herdr terminal, beside it only when the editor runs one; it shares the
   // editor's dot, and goes inert (no href) while the editor is not running.

@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-process.env.NAMESPACE = 'dev';
+process.env.NAMESPACE = 'berth';
 process.env.KUBERNETES_SERVICE_HOST = '';
 // These tests also run inside Berth workspaces, whose pods export RALPH_ENABLE
 // and friends; read the code's defaults, not the environment's.

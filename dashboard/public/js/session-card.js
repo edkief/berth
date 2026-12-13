@@ -72,7 +72,7 @@ export function updateSessionCard(card, session) {
   const oom = session.restartCount > 0 && session.lastTerminationReason === 'OOMKilled' ? ` · restarted ${session.restartCount}× (OOMKilled)` : '';
   // A live kubectl grant (berth-kube): visible for as long as it lasts.
   const kube = session.kube
-    ? ` <span class="kube-grant kube-grant--${escHtml(session.kube.access)}" title="Approved kubectl access (${session.kube.access === 'rw' ? 'cluster-admin' : 'view'}) until ${escHtml(fmtDate(session.kube.expiresAt))}">kubectl ${escHtml(session.kube.access)} · until ${escHtml(new Date(session.kube.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</span>`
+    ? ` <span class="kube-grant kube-grant--${escHtml(session.kube.access)}" title="Approved kubectl access (${escHtml(session.kube.grants)}) until ${escHtml(fmtDate(session.kube.expiresAt))}">kubectl ${escHtml(session.kube.access)} · until ${escHtml(new Date(session.kube.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</span>`
     : '';
   card.querySelector('[data-role="repo"]').innerHTML = `<span class="branch">${escHtml(session.branch)}</span>${oom}${kube}`;
   card.querySelector('[data-role="started"]').textContent = fmtDate(session.startedAt);

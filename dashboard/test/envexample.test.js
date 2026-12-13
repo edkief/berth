@@ -8,7 +8,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 
-process.env.NAMESPACE = 'dev';
+process.env.NAMESPACE = 'berth';
 
 const ROOT = path.join(__dirname, '..', '..');
 
@@ -70,10 +70,14 @@ test('dashboard/.env.example defaults match the code defaults', () => {
         CODE_ENABLE: cfg.code.enabled ? 1 : 0,
         KUBE_ACCESS_AUTHZ_URL: cfg.kubeAccess.authzUrl,
         KUBE_ACCESS_LOGIN_HINT: cfg.kubeAccess.loginHint,
-        KUBE_ACCESS_INTENT_RO: cfg.kubeAccess.intents.ro,
-        KUBE_ACCESS_INTENT_RW: cfg.kubeAccess.intents.rw,
-        KUBE_ACCESS_SA_RO: cfg.kubeAccess.serviceAccounts.ro,
-        KUBE_ACCESS_SA_RW: cfg.kubeAccess.serviceAccounts.rw,
+        KUBE_ACCESS_INTENT_VIEW: cfg.kubeAccess.intents.view,
+        KUBE_ACCESS_INTENT_OPS: cfg.kubeAccess.intents.ops,
+        KUBE_ACCESS_INTENT_EXEC: cfg.kubeAccess.intents.exec,
+        KUBE_ACCESS_INTENT_ADMIN: cfg.kubeAccess.intents.admin,
+        KUBE_ACCESS_SA_VIEW: cfg.kubeAccess.serviceAccounts.view,
+        KUBE_ACCESS_SA_OPS: cfg.kubeAccess.serviceAccounts.ops,
+        KUBE_ACCESS_SA_EXEC: cfg.kubeAccess.serviceAccounts.exec,
+        KUBE_ACCESS_SA_ADMIN: cfg.kubeAccess.serviceAccounts.admin,
         KUBE_ACCESS_TTL_DEFAULT: cfg.kubeAccess.ttlDefault,
         KUBE_ACCESS_TTL_MAX: cfg.kubeAccess.ttlMax,
         KUBE_ACCESS_POLL_MS: cfg.kubeAccess.pollMs,

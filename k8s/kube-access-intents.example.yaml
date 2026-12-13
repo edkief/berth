@@ -8,7 +8,7 @@
 #   2. replacing `berth` below with that client id.
 #
 # The dashboard sends the request with the binding message
-#   "Berth kubectl READ-WRITE (cluster-admin) 15m · <repo>@<branch> · <reason>"
+#   "Berth kubectl ADMIN (cluster-admin) 15m · <repo>@<branch> · <reason>"
 # and you approve from the push notification, the pending-approvals panel
 # (pick the match code berth-kube printed), or the approval link (passkey).
 #
@@ -25,6 +25,32 @@ spec:
   idleTtlSeconds: 300
   absoluteTtlSeconds: 300
   maxAuthAgeSeconds: 43200
+  allowedMethods: [push, passkey, dashboard_otp]
+  allowedRequesters: [berth]
+---
+apiVersion: authz.io/v1
+kind: PrivilegedIntent
+metadata:
+  name: berth-kube-ops
+spec:
+  displayName: "Berth: kubectl restart and scale"
+  description: "A workspace agent gets a view token that can also delete and evict pods, delete Jobs and scale workloads, for up to 30 minutes"
+  idleTtlSeconds: 300
+  absoluteTtlSeconds: 300
+  maxAuthAgeSeconds: 14400
+  allowedMethods: [push, passkey, dashboard_otp]
+  allowedRequesters: [berth]
+---
+apiVersion: authz.io/v1
+kind: PrivilegedIntent
+metadata:
+  name: berth-kube-exec
+spec:
+  displayName: "Berth: kubectl exec, restart and scale"
+  description: "A workspace agent gets the restart-and-scale token, which can also exec, attach and port-forward outside the protected namespaces, for up to 30 minutes"
+  idleTtlSeconds: 300
+  absoluteTtlSeconds: 300
+  maxAuthAgeSeconds: 14400
   allowedMethods: [push, passkey, dashboard_otp]
   allowedRequesters: [berth]
 ---

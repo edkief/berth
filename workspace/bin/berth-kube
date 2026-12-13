@@ -1,12 +1,22 @@
 #!/usr/bin/env bash
 # berth-kube: ask for short-lived kubectl access from inside a workspace.
 #
-#   berth-kube ro [options]    ask for read-only access (view)
-#   berth-kube rw [options]    ask for read-write access (cluster-admin)
+#   berth-kube view [options]  read-only: get, describe, logs, events (no Secrets)
+#   berth-kube ops [options]   view + delete/evict pods, delete Jobs, scale
+#                              workloads, `kubectl rollout restart`; no other
+#                              change to a workload
+#   berth-kube exec [options]  ops + exec, attach and port-forward into pods,
+#                              except in the protected namespaces listed below
+#   berth-kube admin [options] everything (cluster-admin)
 #   berth-kube wait [--json]   block until the current request is answered
-#   berth-kube status [--json] the current request or grant
+#   berth-kube status [--json] the current request or grant, and the namespaces
+#                              where exec is refused (execDeniedNamespaces)
 #
-# Options for ro and rw:
+# Each level includes the one before; a new grant replaces the current one. Ask
+# once, for the smallest level that covers the whole task. `ro` and `rw` are the
+# old names of view and admin, and still work.
+#
+# Options for an access level:
 #   --ttl 15m      how long the access lasts (10 to 30 minutes)
 #   --reason TEXT  shown to whoever approves
 #   --print-code   exit 0 once the match code is printed; `wait` gets the answer
@@ -46,6 +56,15 @@ call() {
     BODY="${out%$'\n'*}"
 }
 
+# Where exec will be refused, from the request in $1. The API server enforces
+# this list; the dashboard passes it on.
+denied() {
+    jq -r '
+      if .execDeniedNamespaces == null
+      then "unknown (the dashboard has not sent the list; ask again in a few seconds)"
+      else (.execDeniedNamespaces | join(", ")) end' <<<"$1"
+}
+
 show() {
     jq -r '
       if .state == "none" then "no request"
@@ -58,6 +77,17 @@ show() {
         (if .approvedBy then "\napproved: \(.approvedBy)" else "" end) +
         (if .message then "\nmessage:  \(.message)" else "" end)
       end' <<<"$1"
+    echo "no exec:  $(denied "$1")"
+}
+
+# Best effort: help must work without an agent.
+help_text() {
+    usage
+    local body
+    body="$(curl -sf -m 2 "$AGENT/kube/request" 2>/dev/null)" || return 0
+    echo
+    echo "Protected namespaces (exec, attach and port-forward need admin there):"
+    echo "  $(denied "$body")"
 }
 
 not_enabled() {
@@ -116,22 +146,26 @@ follow() {
     done
 }
 
-[[ $# -ge 1 ]] || { usage; exit 1; }
+[[ $# -ge 1 ]] || { help_text; exit 1; }
 cmd="$1"; shift
+asking=0
 case "$cmd" in
-    -h|--help|help) usage; exit 0 ;;
-    status|wait|ro|rw) ;;
+    -h|--help|help) help_text; exit 0 ;;
+    status|wait) ;;
+    view|ops|exec|admin) asking=1 ;;
+    ro) asking=1; cmd=view; echo "berth-kube: 'ro' is now called 'view'" >&2 ;;
+    rw) asking=1; cmd=admin; echo "berth-kube: 'rw' is now called 'admin'; 'ops' or 'exec' may be enough" >&2 ;;
     *) usage; exit 1 ;;
 esac
 
 ttl=""; reason=""; mode=answer; json=0
 while [[ $# -gt 0 ]]; do
-    case "$cmd:$1" in
+    case "$asking:$1" in
         *:--json) json=1; shift ;;
-        r[ow]:--ttl) [[ $# -ge 2 ]] || die "--ttl needs a value"; ttl="$(ttl_seconds "$2")"; shift 2 ;;
-        r[ow]:--reason) [[ $# -ge 2 ]] || die "--reason needs a value"; reason="$2"; shift 2 ;;
-        r[ow]:--print-code) mode=code; shift ;;
-        r[ow]:--no-wait) mode=none; shift ;;
+        1:--ttl) [[ $# -ge 2 ]] || die "--ttl needs a value"; ttl="$(ttl_seconds "$2")"; shift 2 ;;
+        1:--reason) [[ $# -ge 2 ]] || die "--reason needs a value"; reason="$2"; shift 2 ;;
+        1:--print-code) mode=code; shift ;;
+        1:--no-wait) mode=none; shift ;;
         *) die "unknown option $1" ;;
     esac
 done
@@ -164,5 +198,6 @@ case "$HTTP_STATUS" in
 esac
 emit
 say "Requested $cmd kubectl access; waiting for the dashboard to send it for approval…"
+[[ $cmd != exec ]] || say "Exec will be refused in: $(denied "$BODY")"
 [[ $mode != none ]] || exit 0
 follow "$(field .id)"

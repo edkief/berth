@@ -106,6 +106,11 @@ async function listKubeAccessPods() {
     return res.items || [];
 }
 
+/** The list the exec admission policy enforces (k8s/kube-access.yaml). */
+function getExecProtected() {
+    return core.readNamespacedConfigMap({ name: 'berth-kube-exec-protected', namespace: cfg.namespace });
+}
+
 async function getPod(name) {
     try {
         return await core.readNamespacedPod({ name, namespace: cfg.namespace });
@@ -226,6 +231,6 @@ async function createServiceAccountToken(name, { expirationSeconds, pod, access 
 module.exports = {
     kc, core, customObjects, TtlCache,
     isNotFound, isAlreadyExists, statusCode, apiMessage,
-    listWorkspacePods, listKubeAccessPods, getPod, createPod, deletePod, waitForPodGone,
+    listWorkspacePods, listKubeAccessPods, getExecProtected, getPod, createPod, deletePod, waitForPodGone,
     readPodLogs, latestWarning, workspaceSelector, createServiceAccountToken, grantSecretManifest, tokenRequestBody,
 };
