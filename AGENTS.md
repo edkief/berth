@@ -87,7 +87,9 @@ which is the reason this design replaced the previous single-pod one.
 | `podTemplate.js` `filesContainer()` + `server.js` `/files/:id` | The filebrowser sidecar, and its proxy (incl. `filesToken()` in `ttyProxy.js`) |
 | `workspace/bootstrap/code-server.sh` + `server.js` `/code/:id` | Opt-in browser VS Code: its launcher (a no-op without `CODE_ENABLE`), and its prefix-stripping proxy (`codeUpstreamPath()` in `ttyProxy.js`) |
 | `k8s/editor.yaml` + `entrypoint.sh` `WORKSPACE_MODE=editor` | The standalone editor: Deployment, PVC, Service, Ingress, and the bootstrap/agent mode it runs in (`editorHealth()` in `agent.js`) |
-| `supervisord.conf` `[program:herdr]` + `entrypoint.sh` `HERDR_SERVER` | The editor's opt-in background herdr server, its PVC state and agent integrations |
+| `supervisord.conf` `[program:herdr]` + `entrypoint.sh` `HERDR_SERVER` | The editor's opt-in background herdr server, its PVC state |
+| `workspace/bootstrap/herdr-agents.sh` | At boot, herdr's integrations for Claude, Codex and pi, and its skill, so agents in its panes can reach each other |
+| `workspace/bootstrap/link-shared-skills.sh` | Links Codex's and pi's skills directories to the S3-backed `~/.claude/skills` |
 | `supervisord.conf` `[program:herdr-core]` + `entrypoint.sh` `HERDR_CORE_SERVER` | The editor's opt-in herdr-core (`hc`), what the herdr app attaches to over SSH |
 | `supervisord.conf` `[program:ovis]` + `bootstrap/ovis.sh` + `entrypoint.sh` `OVIS_SERVER` | The editor's opt-in Ovis, a browser/PWA frontend on its herdr server, served at `ovis.kieffer.me` |
 | `workspace/bootstrap/sshd.sh` + `ssh-session.sh` + `entrypoint.sh` `SSH_SERVER` | The editor's opt-in non-root sshd, and the forced command that lands a login in herdr |
@@ -512,11 +514,23 @@ restart. `herdr` in any terminal attaches.
   `_home/herdr/state`, `~/.herdr` (default worktrees) → `_home/herdr/home`. A
   `config.toml` with `onboarding = false` is seeded once, never over the
   user's.
-- **Integrations every boot, after the config pull.** `herdr integration
-  install claude|codex` add a hook that hands herdr each agent's session id,
-  for resume. They run every boot because the pull rewrites `settings.json`;
-  failure only warns. The Claude hook is **machine-local**: see the sync's
-  `settings.json` rule under *Claude config*.
+- **Integrations every boot, after the config pull**
+  (`bootstrap/herdr-agents.sh`). `herdr integration install claude|codex|pi`
+  add a hook (an extension in `$PI_CODING_AGENT_DIR/extensions` for pi) that
+  hands herdr each agent's session id, for resume; pi's also reports its state,
+  which herdr otherwise reads off the screen. They run every boot because the
+  pull rewrites `settings.json`; failure only warns. The Claude hook is
+  **machine-local**: see the sync's `settings.json` rule under *Claude config*.
+- **Agents reach each other through herdr's skill.** Claude Code's own
+  `SendMessage` joins Claude sessions only; pi and Codex cannot see it. The
+  route open to every harness is herdr's CLI (`herdr agent
+  list|prompt|wait|read`), which works in any pane but which an agent has to be
+  told about. So the same script writes `herdr --skill` to
+  `~/.claude/skills/herdr`, which Codex's and pi's skills links expose to them
+  too. It comes from the installed binary every boot, so it never drifts from
+  the pin, and a failure keeps the previous copy. It is also machine-local:
+  `claude-config-sync push` leaves it out, which makes `herdr` a reserved skill
+  name.
 - **Never readiness or liveness.** Agents in its panes share the editor
   container's memory limit.
 - **A dashboard terminal into it, `/terminal/editor/`.** A VS Code terminal
@@ -984,8 +998,9 @@ viable. A **curated allowlist** (~8 MB) is synced instead:
 | `.claude.json` (**stripped**, see below) | `uploads/`, `telemetry/`, `backups/`, `file-history/` |
 
 The S3-backed `~/.claude/skills` directory is canonical. Workspace bootstrap
-links `$CODEX_HOME/skills` to it so Claude Code and Codex discover the same
-skills without duplicating them. On older PVCs, existing Codex-only skills are
+links `$CODEX_HOME/skills` and `$PI_CODING_AGENT_DIR/skills` to it so Claude
+Code, Codex and pi (Ralph's included) discover the same skills without
+duplicating them. On older PVCs, existing Codex-only or pi-only skills are
 migrated into the canonical directory without overwriting same-named synced
 skills before the link is created.
 
@@ -1000,6 +1015,10 @@ herdr's `herdr-agent-state` script (the editor's herdr integration) point at a
 file that is not in the bundle, so they are machine-local. `push` and `status`
 leave them out, and `pull` re-appends the local ones to what it fetched. A
 `settings.json` without one is published byte for byte.
+
+`skills/` has one exception too: `skills/herdr`, which the editor generates from
+its herdr binary (`MACHINE_LOCAL` in the CLI). `push` leaves it out; `pull`
+overlays, so it keeps the local copy.
 
 **The OAuth token is not in the bundle.** It rotates on its own every few
 hours, and inside a version-counted bundle every refresh bumps

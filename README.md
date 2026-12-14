@@ -176,8 +176,9 @@ claude-config-sync push
 
 Every workspace created afterwards inherits that config on first boot.
 Skills remain stored once under `~/.claude/skills`; workspace bootstrap links
-`$CODEX_HOME/skills` to that directory so both Claude Code and Codex discover
-the same S3-synced skills. Existing Codex-only skills are migrated into the
+`$CODEX_HOME/skills` and `$PI_CODING_AGENT_DIR/skills` to that directory so
+Claude Code, Codex and pi discover the same S3-synced skills. Existing
+Codex-only or pi-only skills are migrated into the
 shared directory on the first restart, without replacing same-named synced
 skills.
 
@@ -221,7 +222,8 @@ error rather than an obvious misconfiguration.
   `kubectl` (`k8s/editor.yaml`), not from the dashboard. With `HERDR_ENABLE`
   (on in the manifest) it also runs a background [herdr](https://github.com/herdrdev/herdr)
   server: type `herdr` in a terminal, start agents in its panes, and they keep
-  working after the tab closes. The header's **herdr** link opens that same
+  working after the tab closes. Claude, Codex and pi agents there can find and
+  message each other: ask one to use herdr. The header's **herdr** link opens that same
   session from the dashboard, in the terminal page with the key drawer, so
   herdr's `Ctrl+B` works from a phone. `k8s/networkpolicy.yaml` lets only the
   ingress controller reach its VS Code and only the dashboard its terminal.
