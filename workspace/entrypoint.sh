@@ -249,10 +249,11 @@ else
     echo "[entrypoint] S3_ENDPOINT unset; skipping config sync"
 fi
 
-# Skills are synced into Claude's native directory. Codex has its own discovery
-# path, so expose the same files there rather than maintaining a second copy.
+# Skills are synced into Claude's native directory. Codex and pi have their own
+# discovery paths, so expose the same files there rather than maintaining a
+# second copy.
 /home/ubuntu/bootstrap/link-shared-skills.sh \
-    || echo "[entrypoint] WARN: shared skills could not be linked for Codex"
+    || echo "[entrypoint] WARN: shared skills could not be linked for Codex or pi"
 
 # herdr's Claude and Codex integrations: a hook that gives herdr each agent's
 # session identity, so a restarted server can resume it. Every boot, after the
