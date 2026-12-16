@@ -249,20 +249,17 @@ else
     echo "[entrypoint] S3_ENDPOINT unset; skipping config sync"
 fi
 
-# Skills are synced into Claude's native directory. Codex has its own discovery
-# path, so expose the same files there rather than maintaining a second copy.
+# Skills are synced into Claude's native directory. Codex and pi have their own
+# discovery paths, so expose the same files there rather than maintaining a
+# second copy.
 /home/ubuntu/bootstrap/link-shared-skills.sh \
-    || echo "[entrypoint] WARN: shared skills could not be linked for Codex"
+    || echo "[entrypoint] WARN: shared skills could not be linked for Codex or pi"
 
-# herdr's Claude and Codex integrations: a hook that gives herdr each agent's
-# session identity, so a restarted server can resume it. Every boot, after the
-# pull: the pull rewrites settings.json, and install is idempotent. The Claude
-# entries are machine-local -- claude-config-sync never pushes them.
+# herdr's integrations and its skill, for every agent that can run in a pane.
+# After the pull, which rewrites settings.json, and after the links above,
+# through which Codex and pi see the skill.
 if [ "$HERDR_SERVER" = "true" ]; then
-    for agent in claude codex; do
-        herdr integration install "$agent" >/dev/null \
-            || echo "[entrypoint] WARN: herdr $agent integration not installed"
-    done
+    /home/ubuntu/bootstrap/herdr-agents.sh
 fi
 
 # The pull is the only thing that can supply credentials, so an empty config

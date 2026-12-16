@@ -156,6 +156,37 @@ test('push publishes settings.json without the herdr hook, leaving the local fil
     assert.deepEqual(JSON.parse(fs.readFileSync(settings, 'utf8')), local);
 });
 
+test("push leaves herdr's machine-local skill out of the bundle, and only that", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skillspush-'));
+    const bin = path.join(dir, 'bin');
+    const out = path.join(dir, 'out');
+    const skills = path.join(dir, '.claude', 'skills');
+    fs.mkdirSync(bin);
+    fs.mkdirSync(out);
+    for (const skill of ['herdr', 'herdr-tips', 'berth-kube', 'group/herdr']) {
+        fs.mkdirSync(path.join(skills, skill), { recursive: true });
+        fs.writeFileSync(path.join(skills, skill, 'SKILL.md'), skill);
+    }
+    fs.writeFileSync(path.join(bin, 'rclone'), [
+        '#!/bin/sh',
+        'op=$3; src=$4; dst=$5',
+        `[ "$op" = copyto ] && cp "$src" "${out}/$(basename "$dst")"`,
+        'exit 0',
+    ].join('\n'), { mode: 0o755 });
+
+    execFileSync(process.execPath, [MODULE, 'push'], {
+        env: { ...process.env, HOME: dir, CLAUDE_CONFIG_DIR: path.join(dir, '.claude'),
+               CLAUDE_JSON_PATH: path.join(dir, '.claude.json'),
+               PATH: `${bin}:${process.env.PATH}`, S3_ENDPOINT: 'http://s3.test',
+               S3_ACCESS_KEY_ID: 'k', S3_SECRET_ACCESS_KEY: 's' },
+        stdio: 'pipe',
+    });
+    const names = execFileSync('tar', ['-tzf', path.join(out, 'skills.tar.gz')], { encoding: 'utf8' })
+        .split('\n').filter((n) => n.endsWith('SKILL.md')).sort();
+    assert.deepEqual(names, ['./berth-kube/SKILL.md', './group/herdr/SKILL.md', './herdr-tips/SKILL.md']);
+    assert.ok(fs.existsSync(path.join(skills, 'herdr', 'SKILL.md')), 'the local copy stays');
+});
+
 test('an atomic write follows a symlink instead of replacing it', () => {
     // ~/.claude.json is a symlink onto the PVC. rename(2) replaces the link,
     // so a naive atomic write leaves a container-layer file and the pulled

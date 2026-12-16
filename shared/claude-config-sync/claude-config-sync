@@ -68,6 +68,14 @@ const LEGACY_CREDENTIALS_ENTRY = 'credentials.json';
 /** Directories shipped as tarballs. */
 const DIRS = ['skills', 'plugins', 'agents', 'commands'];
 
+/**
+ * Paths inside DIRS that belong to one machine and are never published. herdr's
+ * own skill is written at boot from the installed binary, on the one pod that
+ * runs herdr (bootstrap/herdr-agents.sh), so `herdr` is a reserved skill name.
+ * Pull overlays, so the local copy survives it.
+ */
+const MACHINE_LOCAL = { skills: ['./herdr'] };
+
 /** Additive-only paths, for CONFIG_PUSH_POLICY=additive. */
 const ADDITIVE = new Set(['skills', 'agents', 'commands']);
 
@@ -780,7 +788,9 @@ function push({ force = false } = {}) {
         const src = path.join(CLAUDE_DIR, dir);
         if (!fs.existsSync(src)) continue;
         const tmp = path.join(os.tmpdir(), `${dir}.tar.gz.${process.pid}`);
-        execFileSync('tar', ['-czf', tmp, '-C', src, '.']);
+        // --anchored: only the top-level entry, not a same-named path deeper in.
+        const excludes = (MACHINE_LOCAL[dir] || []).map((p) => `--exclude=${p}`);
+        execFileSync('tar', ['--anchored', ...excludes, '-czf', tmp, '-C', src, '.']);
         entries.push({ name: `${dir}.tar.gz`, sha256: sha256File(tmp) });
         staged.push({ name: `${dir}.tar.gz`, file: tmp, temp: true });
     }
