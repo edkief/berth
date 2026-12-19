@@ -26,16 +26,16 @@ let port;
 
 test.before(async () => {
     if (skip) return;
-    fs.mkdirSync(STORE);
+    // Made before the server starts, which caches its directory listing.
+    for (let i = 0; i < 20; i++) fs.mkdirSync(path.join(STORE, `bucket-${i}`), { recursive: true });
     port = await new Promise((resolve) => {
         const s = net.createServer().listen(0, '127.0.0.1', () => {
             const p = s.address().port;
             s.close(() => resolve(p));
         });
     });
-    // No directory cache: the tests also write to the store behind its back.
     server = spawn('rclone', ['--config', '/dev/null', 'serve', 's3', '--addr', `127.0.0.1:${port}`,
-        '--auth-key', 'AKIATEST12345,s3secret12345', '--dir-cache-time', '0s', STORE], { stdio: 'ignore' });
+        '--auth-key', 'AKIATEST12345,s3secret12345', STORE], { stdio: 'ignore' });
     for (let i = 0; i < 100; i++) {
         const up = await new Promise((resolve) => {
             const c = net.connect(port, '127.0.0.1', () => { c.destroy(); resolve(true); });
@@ -53,11 +53,20 @@ let n = 0;
 function bucket() {
     const name = `bucket-${n++}`;
     const dir = path.join(STORE, name);
-    fs.mkdirSync(dir);
     const b = {
-        name, dir,
+        name,
         objects() {
             return fs.readdirSync(dir, { recursive: true }).filter((f) => fs.statSync(path.join(dir, f)).isFile()).sort();
+        },
+        /** Store raw bytes, past any encryption. */
+        put(f, body) {
+            const src = path.join(fs.mkdtempSync(path.join(ROOT, 'put-')), 'f');
+            const conf = `${src}.conf`;
+            fs.writeFileSync(src, body);
+            fs.writeFileSync(conf, `[raw]\ntype = s3\nprovider = Other\nendpoint = http://127.0.0.1:${port}\n`
+                + 'access_key_id = AKIATEST12345\nsecret_access_key = s3secret12345\nforce_path_style = true\n');
+            const p = spawnSync('rclone', ['--config', conf, 'copyto', '--ignore-times', src, `raw:${name}/${f}`]);
+            assert.equal(p.status, 0, String(p.stderr));
         },
         bytes: (f) => fs.readFileSync(path.join(dir, f)),
         snapshot: () => Object.fromEntries(b.objects().map((f) => [f, b.bytes(f).toString('base64')])),
@@ -184,4 +193,86 @@ test('S3_ENCRYPTION_REQUIRED without a key writes nothing, even to an empty buck
     assert.equal(s({ S3_ENCRYPTION_REQUIRED: '1', S3_ENCRYPTION_KEY: KEY }), 'on');
     assert.equal(s({}), 'off');
     b.machine({ S3_ENCRYPTION_REQUIRED: '1', S3_ENCRYPTION_KEY: KEY }).pushAll();
+});
+
+// ------------------------------------------------------------------- rekey
+
+function keyFile(key, mode = 0o600) {
+    const file = path.join(fs.mkdtempSync(path.join(ROOT, 'key-')), 'key');
+    fs.writeFileSync(file, `${key}\n`); // as `openssl rand -base64 32 > file` leaves it
+    fs.chmodSync(file, mode);
+    return file;
+}
+
+/** Everything comes back under `key`, on a machine that never saw it. */
+function assertReadable(b, key) {
+    const m = b.machine({ S3_ENCRYPTION_KEY: key }, false);
+    m.ok('claude', 'pull');
+    m.ok('git', 'pull');
+    assert.equal(m.read('.claude/skills/one/SKILL.md'), 'skill');
+    assert.match(m.read('.claude/.credentials.json'), /verysecretclaude/);
+    assert.match(m.read('git/gh/hosts.yml'), /verysecretgithub/);
+}
+
+test('rekey encrypts a plain bucket, then moves it to another key', { skip }, () => {
+    const b = bucket();
+    b.machine().pushAll();
+    // S3_ENCRYPTION_REQUIRED must not stop the command that fixes it.
+    const first = b.machine({ S3_ENCRYPTION_REQUIRED: '1' }, false).ok('rekey', '--new-key-file', keyFile(KEY));
+    assert.match(first.out, /5 object\(s\) moved to the new key, 0 already/);
+    assert.deepEqual(b.objects(), STORED);
+    assert.ok(b.objects().every(b.encrypted));
+    assertReadable(b, KEY);
+
+    // In the pod: the current key is the environment's.
+    b.machine({ S3_ENCRYPTION_KEY: KEY }, false).ok('rekey', `--new-key-file=${keyFile(OTHER)}`);
+    assertReadable(b, OTHER);
+    assert.match(b.machine({ S3_ENCRYPTION_KEY: KEY }).run('claude', 'push', '--force').out, /wrong S3_ENCRYPTION_KEY/);
+});
+
+test('rekey runs outside the pod, and --current-key-file wins over the environment', { skip }, () => {
+    const b = bucket();
+    b.machine({ S3_ENCRYPTION_KEY: KEY }).pushAll();
+    const out = b.machine({ WORKSPACE_MODE: '', GIT_SYNC_ENABLE: '', S3_ENCRYPTION_KEY: OTHER }, false);
+    const r = out.ok('rekey', '--current-key-file', keyFile(KEY), '--new-key-file', keyFile('C'.repeat(40)), '--json');
+    assert.equal(JSON.parse(r.out).rekeyed.length, 5);
+    assert.deepEqual(fs.readdirSync(out.home), [], 'no local files');
+    assertReadable(b, 'C'.repeat(40));
+});
+
+test('an interrupted rekey is finished by running it again', { skip }, () => {
+    const b = bucket();
+    b.machine({ S3_ENCRYPTION_KEY: KEY }).pushAll();
+    const old = b.bytes('auth/git.json');
+    const m = b.machine({ S3_ENCRYPTION_KEY: KEY }, false);
+    const file = keyFile(OTHER);
+    m.ok('rekey', '--new-key-file', file);
+    b.put('auth/git.json', old); // the one it had not reached
+    assert.match(m.ok('rekey', '--new-key-file', file).out, /1 object\(s\) moved to the new key, 4 already/);
+    assertReadable(b, OTHER);
+});
+
+test('rekey with a wrong, missing or bad key changes nothing', { skip }, () => {
+    const b = bucket();
+    b.machine({ S3_ENCRYPTION_KEY: KEY }).pushAll();
+    const before = b.snapshot();
+    const third = keyFile('C'.repeat(40));
+    const m = b.machine({ S3_ENCRYPTION_KEY: KEY }, false);
+    for (const [machine, args, code, why] of [
+        [b.machine({ S3_ENCRYPTION_KEY: OTHER }, false), ['--new-key-file', third], 1, /neither the current key nor the new one; nothing was changed/],
+        [b.machine({}, false), ['--new-key-file', third], 1, /neither the current key/],
+        [m, ['--new-key-file', keyFile(KEY)], 1, /same as the current/],
+        [m, ['--new-key-file', keyFile('short')], 1, /at least 32 characters/],
+        [m, ['--new-key-file', '/nonexistent'], 1, /cannot read \/nonexistent \(ENOENT\)/],
+        [m, [], 2, /--new-key-file is required/],
+        [m, ['--new-key-file'], 2, /needs a file/],
+        [m, ['--new-key-file', third, '--nope'], 2, /unknown argument/],
+    ]) {
+        const r = machine.run('rekey', ...args);
+        assert.equal(r.code, code, r.out);
+        assert.match(r.out, why);
+    }
+    assert.deepEqual(b.snapshot(), before);
+    assert.match(m.ok('rekey', '--new-key-file', keyFile('C'.repeat(40), 0o644)).out, /can be read by other users/);
+    assert.equal(m.ok('rekey', '--help').code, 0);
 });

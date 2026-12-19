@@ -37,6 +37,13 @@
  *   berth-config-sync git push     publish local changes
  *   berth-config-sync git status   what is set and synced, never a value
  *
+ * ---- rekey
+ *
+ *   berth-config-sync rekey --new-key-file F [--current-key-file F]
+ *
+ * Move the whole bucket to a new encryption key (or from plain to encrypted).
+ * The other commands take their key from S3_ENCRYPTION_KEY only.
+ *
  * Exit codes: 0 ok, 1 error, 2 usage, 3 stale (remote moved since your last pull,
  * or a git pull that would replace unpushed local changes),
  * 4 push forbidden by CONFIG_PUSH_POLICY.
@@ -181,7 +188,8 @@ function encryptionState() {
 
 /** rclone's reversible encoding for passwords in its config. Key on stdin, not argv. */
 function obscure(key) {
-    return execFileSync('rclone', ['obscure', '-'],
+    // A config path, or rclone creates ~/.config/rclone.
+    return execFileSync('rclone', ['--config', '/dev/null', 'obscure', '-'],
         { input: key, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
 }
 
@@ -1372,6 +1380,130 @@ async function gitMain(argv) {
     }
 }
 
+// --------------------------------------------------------------------- rekey
+
+/**
+ * Re-encrypt everything in the bucket with a new key: rotation, recovery, or a
+ * first encryption. It needs only the S3 settings and rclone, so it also runs
+ * outside the pod, and it reads and writes no local Claude or git files.
+ *
+ * Every object is checked before any is written, so a wrong current key stops
+ * with nothing changed. The manifest goes first: from then on a pod still on
+ * the old key is refused at the start of a push, instead of writing entries
+ * back under the old key. An object already on the new key is skipped, so an
+ * interrupted run is finished by running it again.
+ */
+const REKEY_USAGE = ['berth-config-sync rekey --new-key-file <file> [--current-key-file <file>] [--json]'];
+
+/** A key file, without the newline `openssl rand` ends it with. */
+function readKeyFile(file, flag) {
+    let value;
+    try {
+        value = fs.readFileSync(file, 'utf8');
+    } catch (err) {
+        throw new Error(`${flag}: cannot read ${file} (${err.code})`);
+    }
+    const st = fs.statSync(file, { throwIfNoEntry: false });
+    if (st && st.isFile() && st.mode & 0o077) log(`WARN: ${file} can be read by other users`);
+    return validKey(value.replace(/\r?\n$/, ''), `the key in ${file}`);
+}
+
+/** The stored bytes' plain content under `key` (null: stored plain), or null if absent. */
+function readObject(remote, key, dir) {
+    const file = path.join(dir, 'object');
+    fs.rmSync(file, { force: true });
+    // A file, not `cat`: the tarballs are binary. A missing object leaves none.
+    rclone(['copyto', remote, file], { allowMissing: true, key });
+    if (!fs.existsSync(file)) return null;
+    if (!key && fs.readFileSync(file).subarray(0, CRYPT_MAGIC.length).toString() === CRYPT_MAGIC) {
+        throw Object.assign(new Error(`${remote} is encrypted, but no current key was given`), { wrongKey: true });
+    }
+    return { file, sha256: sha256File(file) };
+}
+
+function rekey(newKey, currentKey) {
+    if (newKey === currentKey) throw new Error('the new key is the same as the current one');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rekey-'));
+    try {
+        // Listed without a key: crypt hides what it cannot read.
+        const entries = (rclone(['lsf', '--files-only', '-R', `${REMOTE}:${BUCKET}/${PREFIX}`],
+            { allowMissing: true, key: null }) || '').split('\n').filter(Boolean);
+        const remotes = [...new Set([manifestPath(), ...entries.map(remotePath), authPath(), gitPath()])];
+
+        const todo = [];
+        const done = [];
+        for (const remote of remotes) {
+            try {
+                if (readObject(remote, newKey, dir)) done.push(remote);
+            } catch (err) {
+                if (!err.wrongKey) throw err;
+                try {
+                    if (readObject(remote, currentKey, dir)) todo.push(remote);
+                } catch (inner) {
+                    if (!inner.wrongKey) throw inner;
+                    throw new Error(`${remote} can be read with neither the current key nor the new one;`
+                        + ' nothing was changed');
+                }
+            }
+        }
+        for (const remote of todo) {
+            // Read again right before writing: a pod may have published since.
+            const before = readObject(remote, currentKey, dir);
+            if (!before) continue;
+            // --ignore-times: size and mtime match what is there, which rclone
+            // would otherwise take for nothing to do.
+            rclone(['copyto', '--ignore-times', before.file, remote], { key: newKey });
+            const after = readObject(remote, newKey, dir);
+            if (!after || after.sha256 !== before.sha256) {
+                throw new Error(`${remote} did not read back as written; run rekey again`);
+            }
+            log(`re-encrypted ${remote}`);
+        }
+        return { rekeyed: todo, alreadyDone: done };
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+function rekeyMain(argv) {
+    const files = {};
+    let usage = null;
+    for (let i = 0; i < argv.length; i++) {
+        const arg = argv[i];
+        const m = /^--(new|current)-key-file(?:=(.*))?$/.exec(arg);
+        if (m) files[m[1]] = m[2] ?? argv[++i];
+        else if (arg === '--json') jsonMode = true;
+        else if (['-h', '--help', 'help'].includes(arg)) usage = 0;
+        else { console.error(`unknown argument: ${arg}`); usage = 2; }
+        if (m && !files[m[1]]) { console.error(`--${m[1]}-key-file needs a file`); usage = 2; }
+    }
+    if (usage === null && !files.new) { console.error('--new-key-file is required'); usage = 2; }
+    if (usage !== null) {
+        printUsage(REKEY_USAGE, usage ? console.error : console.log);
+        process.exit(usage);
+    }
+    try {
+        if (!isConfigured()) throw new Error(NOT_CONFIGURED);
+        const newKey = readKeyFile(files.new, '--new-key-file');
+        // Not encryptionKey(): S3_ENCRYPTION_REQUIRED without a key must not
+        // stop the command that encrypts the bucket.
+        let currentKey = null;
+        if (files.current) currentKey = readKeyFile(files.current, '--current-key-file');
+        else if (process.env.S3_ENCRYPTION_KEY) currentKey = validKey(process.env.S3_ENCRYPTION_KEY, 'S3_ENCRYPTION_KEY');
+        const result = rekey(newKey, currentKey);
+        if (jsonMode) console.log(JSON.stringify(result, null, 2));
+        else {
+            console.log(`${result.rekeyed.length} object(s) moved to the new key, ${result.alreadyDone.length} already on it.`);
+            console.log('Now set S3_ENCRYPTION_KEY to the new key everywhere this bucket is used, restart'
+                + ' those pods, and keep a copy of the key: without it the data is lost.');
+        }
+    } catch (err) {
+        if (jsonMode) console.log(JSON.stringify({ error: err.message }, null, 2));
+        else console.error(`error: ${err.message}`);
+        process.exit(err.exitCode || 1);
+    }
+}
+
 // ----------------------------------------------------------------------- cli
 
 /** Names the CLI is linked under, and the group each one stands for. */
@@ -1397,9 +1529,10 @@ function main() {
     const { group, argv } = resolveGroup(process.argv[1], process.argv.slice(2));
     if (group === 'claude') return claudeMain(argv);
     if (group === 'git') return gitMain(argv);
+    if (group === 'rekey') return rekeyMain(argv);
     const help = ['-h', '--help', 'help'].includes(group);
     if (group && !help) console.error(`unknown group: ${group}`);
-    printUsage([...CLAUDE_USAGE, ...GIT_USAGE], help ? console.log : console.error);
+    printUsage([...CLAUDE_USAGE, ...GIT_USAGE, ...REKEY_USAGE], help ? console.log : console.error);
     process.exit(help ? 0 : 2);
 }
 
