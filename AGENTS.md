@@ -639,7 +639,7 @@ panes do not run through `hc`.
 
 ### Ovis (editor only, `OVIS_ENABLE`)
 
-[Ovis](https://github.com/devswha/ovis) is a browser and phone frontend on
+[Ovis](https://github.com/ovis-sh/ovis) is a browser and phone frontend on
 herdr: each agent as a chat, approvals and questions as cards, push alerts,
 and the real terminal one click away. It installs as a PWA over HTTPS, so one
 address serves desktop and phone. It **supplements** the herdr terminal: the
