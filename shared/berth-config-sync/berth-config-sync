@@ -57,6 +57,8 @@ const STATE_FILE = path.join(CLAUDE_DIR, '.config-sync-state.json');
 const BUCKET = process.env.S3_BUCKET || 'claude-config';
 const PREFIX = process.env.S3_PREFIX || 'config';
 const REMOTE = 'cfg';
+// With an encryption key, `cfg` is a crypt remote and this is the S3 one under it.
+const RAW_REMOTE = 's3raw';
 
 // The OAuth token lives in its own object, outside the version-counted config
 // bundle. It rotates every few hours on its own; inside the bundle every
@@ -132,6 +134,67 @@ function isConfigured() {
         && process.env.S3_SECRET_ACCESS_KEY);
 }
 
+// ----------------------------------------------------------------- encryption
+
+/**
+ * S3_ENCRYPTION_KEY encrypts everything this CLI stores, with rclone's crypt
+ * (NaCl secretbox, the key stretched by scrypt): the S3 key then no longer
+ * gives away the logins. Every pod sharing a bucket needs the same key, and
+ * losing it loses the data.
+ *
+ * Plain text must never replace, or be taken for, encrypted data:
+ * - a wrong key, or a key on plain data, makes rclone fail;
+ * - no key on encrypted data is caught by the header, in rclone() below. Left
+ *   to the JSON parser it would read as a corrupt object, which a push repairs
+ *   by overwriting it;
+ * - S3_ENCRYPTION_REQUIRED covers an empty bucket, which has no header to find.
+ */
+const CRYPT_MAGIC = 'RCLONE\0\0';
+const MIN_KEY_LENGTH = 32;
+
+const truthy = (v) => ['1', 'true', 'yes', 'on'].includes(v || '');
+
+/** The key, or a throw that names `where` and never quotes the value. */
+function validKey(value, where) {
+    if (value.length < MIN_KEY_LENGTH || /\s/.test(value)) {
+        throw new Error(`${where} must be at least ${MIN_KEY_LENGTH} characters without spaces`
+            + ' or line breaks: generate one with `openssl rand -base64 32`');
+    }
+    return value;
+}
+
+/** The pod's key, or null when data is stored as it is. */
+function encryptionKey() {
+    const value = process.env.S3_ENCRYPTION_KEY || '';
+    if (value) return validKey(value, 'S3_ENCRYPTION_KEY');
+    if (truthy(process.env.S3_ENCRYPTION_REQUIRED)) {
+        throw new Error('S3_ENCRYPTION_REQUIRED is set but S3_ENCRYPTION_KEY is not: refusing to'
+            + ' use S3 unencrypted');
+    }
+    return null;
+}
+
+/** For `status`, which must report a bad setup rather than fail on it. */
+function encryptionState() {
+    try { return encryptionKey() ? 'on' : 'off'; } catch (err) { return `error: ${err.message}`; }
+}
+
+/** rclone's reversible encoding for passwords in its config. Key on stdin, not argv. */
+function obscure(key) {
+    return execFileSync('rclone', ['obscure', '-'],
+        { input: key, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
+}
+
+/** What a crypt failure means, or null. `wrongKey` lets rekey try the other one. */
+function cryptError(detail, where) {
+    let message = null;
+    if (/bad password/i.test(detail)) message = 'is encrypted with a different key: wrong S3_ENCRYPTION_KEY';
+    else if (/not an encrypted file|too short to be encrypted/i.test(detail)) {
+        message = "is not encrypted, but S3_ENCRYPTION_KEY is set: run 'berth-config-sync rekey' to encrypt the bucket";
+    }
+    return message && Object.assign(new Error(`${where} ${message}`), { wrongKey: true });
+}
+
 /**
  * Build the rclone remote definition.
  *
@@ -146,36 +209,49 @@ function isConfigured() {
  *   region            garage      -- must match Garage's configured s3_region,
  *                                    or SigV4 signature validation fails
  */
-function rcloneConfigBody() {
+function rcloneConfigBody(key = encryptionKey()) {
     const endpoint = process.env.S3_ENDPOINT;
-    const key = process.env.S3_ACCESS_KEY_ID;
+    const accessKey = process.env.S3_ACCESS_KEY_ID;
     const secret = process.env.S3_SECRET_ACCESS_KEY;
-    if (!endpoint || !key || !secret) {
+    if (!endpoint || !accessKey || !secret) {
         throw new Error('S3_ENDPOINT, S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY must be set');
     }
     return [
-        `[${REMOTE}]`,
+        `[${key ? RAW_REMOTE : REMOTE}]`,
         'type = s3',
         `provider = ${process.env.S3_PROVIDER || 'Other'}`,
         `endpoint = ${endpoint}`,
-        `access_key_id = ${key}`,
+        `access_key_id = ${accessKey}`,
         `secret_access_key = ${secret}`,
         `region = ${process.env.S3_REGION || 'garage'}`,
         `location_constraint = ${process.env.S3_REGION || 'garage'}`,
         `force_path_style = ${process.env.S3_FORCE_PATH_STYLE || 'true'}`,
         'env_auth = false',
         '',
+        ...(key ? [
+            `[${REMOTE}]`,
+            'type = crypt',
+            `remote = ${RAW_REMOTE}:`,
+            // Contents only: object names are the same with and without a key.
+            'filename_encryption = off',
+            'directory_name_encryption = false',
+            'suffix = none',
+            `password = ${obscure(key)}`,
+            '',
+        ] : []),
     ].join('\n');
 }
 
-let configPath = null;
+// One config file per key: `rekey` reads with one and writes with another.
+const configPaths = new Map();
 
-function rcloneConfigPath() {
-    if (configPath) return configPath;
-    configPath = path.join(os.tmpdir(), `rclone-claude-config.${process.pid}.conf`);
-    fs.writeFileSync(configPath, rcloneConfigBody(), { mode: 0o600 });
-    process.on('exit', () => { try { fs.unlinkSync(configPath); } catch { /* gone */ } });
-    return configPath;
+function rcloneConfigPath(key = encryptionKey()) {
+    if (configPaths.has(key)) return configPaths.get(key);
+    const file = path.join(os.tmpdir(), `rclone-claude-config.${process.pid}.${configPaths.size}.conf`);
+    fs.writeFileSync(file, rcloneConfigBody(key), { mode: 0o600 });
+    process.on('exit', () => { try { fs.unlinkSync(file); } catch { /* gone */ } });
+    configPaths.set(key, file);
+    return file;
 }
 
 /**
@@ -200,23 +276,30 @@ function isMissing(code, detail = '') {
     return RCLONE_NOT_FOUND.has(code) || NOT_FOUND_TEXT.test(detail);
 }
 
-function rclone(args, { allowMissing = false } = {}) {
+function rclone(args, { allowMissing = false, key = encryptionKey() } = {}) {
     // A config we cannot even build (missing credentials) is never "missing
     // data" -- always surface it.
-    const full = ['--config', rcloneConfigPath(), ...args];
+    const full = ['--config', rcloneConfigPath(key), ...args];
+    let out;
     try {
-        return execFileSync('rclone', full, {
+        out = execFileSync('rclone', full, {
             encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
         });
     } catch (err) {
         const detail = (err.stderr || err.message || '').toString().trim();
         const code = typeof err.status === 'number' ? err.status : null;
+        const where = args.find((a) => a.startsWith(`${REMOTE}:`)) || args[args.length - 1];
+        const crypt = key && cryptError(detail, where);
+        if (crypt) throw crypt;
         if (allowMissing && isMissing(code, detail)) return null;
-        const where = args[args.length - 1];
         throw new Error(
             `rclone ${args[0]} ${where} failed (exit ${code === null ? '?' : code}): `
             + (detail || 'no output'));
     }
+    if (!key && args[0] === 'cat' && out.startsWith(CRYPT_MAGIC)) {
+        throw new Error(`${args[1]} is encrypted, but S3_ENCRYPTION_KEY is not set`);
+    }
+    return out;
 }
 
 /**
@@ -615,6 +698,7 @@ function tokenStatus() {
 
     return {
         configured: isConfigured(),
+        encryption: encryptionState(),
         remoteError,
         remotePath: authPath(),
         remoteGeneration: remote ? remote.generation : 0,
@@ -900,6 +984,7 @@ function status() {
         // Without this the caller cannot tell "no config pushed yet" from
         // "S3 was never configured" -- both otherwise look like version 0.
         configured: isConfigured(),
+        encryption: encryptionState(),
         // Distinguishes "no config pushed yet" from "the bucket said no".
         remoteError,
         // Objects present with no manifest: the remote is incomplete.
@@ -951,7 +1036,7 @@ function fail(message, exitCode = 1) {
 /** Editor mode with the flag on: anywhere else ~/.ssh holds a shared key. */
 function gitSyncEnabled() {
     return process.env.WORKSPACE_MODE === 'editor'
-        && ['1', 'true', 'yes', 'on'].includes(process.env.GIT_SYNC_ENABLE || '');
+        && truthy(process.env.GIT_SYNC_ENABLE);
 }
 
 /** The only paths read from, or written to, GIT_DIR. Also guards a pull. */
@@ -1139,6 +1224,7 @@ function gitStatus() {
     return {
         enabled: gitSyncEnabled(),
         configured: isConfigured(),
+        encryption: encryptionState(),
         remoteError,
         remotePath: gitPath(),
         remoteGeneration: remote ? remote.generation : 0,
@@ -1246,6 +1332,7 @@ function printGitStatus(s) {
     console.log(`GitHub login   : ${yes(s.githubLogin)}`);
     console.log(`name / email   : ${yes(s.nameSet)} / ${yes(s.emailSet)}`);
     console.log(`~/.ssh         : ${s.sshFiles.join(', ') || 'empty'}`);
+    console.log(`encryption     : ${s.encryption}`);
     if (!s.enabled) console.log('git sync       : off (needs GIT_SYNC_ENABLE=1 in editor mode)');
     if (!s.configured) console.log('S3             : not configured');
     if (s.remoteError) console.log(`remote error   : ${s.remoteError}`);
@@ -1363,6 +1450,7 @@ function claudeMain(argv) {
             console.log(`refresh token  : ${result.localHasRefreshToken ? 'present' : 'absent'}`);
             console.log(`synced gen     : ${result.syncedGeneration}`
                 + (result.syncedAt ? `  at ${result.syncedAt}` : ''));
+            console.log(`encryption     : ${result.encryption}`);
             if (!result.configured) console.log('S3             : not configured');
             if (result.remoteError) console.log(`remote error   : ${result.remoteError}`);
             if (result.behind) console.log('state          : behind -- run `token pull`');
@@ -1374,6 +1462,7 @@ function claudeMain(argv) {
                 (result.behind ? '  (behind -- pull first)' : ''));
             console.log(`last pull      : ${result.lastPullAt || 'never'}`);
             console.log(`push policy    : ${result.pushPolicy}`);
+            console.log(`encryption     : ${result.encryption}`);
             if (!result.configured) console.log('S3             : not configured');
             if (result.remoteError) console.log(`remote error   : ${result.remoteError}`);
             if (result.orphanEntries?.length) {
