@@ -196,6 +196,20 @@ garage bucket allow --read        claude-config --key claude-config-ro
 it is part of the SigV4 credential scope, so a mismatch surfaces as a signature
 error rather than an obvious misconfiguration.
 
+To encrypt what is stored, add `S3_ENCRYPTION_KEY` (`openssl rand -base64 32`) to
+the S3 Secrets before the first push, and set `S3_ENCRYPTION_REQUIRED=1` on the
+pods so a missing key can never mean plain text. **Losing the key loses the
+data**: keep a copy outside the cluster. To change it, or to encrypt a bucket
+already in use:
+
+```bash
+(umask 077; openssl rand -base64 32 > /tmp/new.key)
+berth-config-sync rekey --new-key-file /tmp/new.key
+# then put the new key in the Secrets and restart the pods that use the bucket
+```
+
+Outside a pod, set its `S3_*` values and add `--current-key-file old.key`.
+
 ## Using it
 
 - **Start a session** — pick a repo and branch, press *Start Session*. The card
@@ -234,8 +248,8 @@ error rather than an obvious misconfiguration.
   For an editor that belongs to somebody else, `GIT_SYNC_ENABLE=1` replaces your
   GitHub key, token and commit identity with theirs: they run `berth-git setup`
   once (GitHub login, name, email, optional SSH key) and `berth-git push` after
-  later changes. It is stored unencrypted in the editor's S3 bucket, so give
-  each user their own bucket and key.
+  later changes. Give each user their own S3 bucket and an encryption key
+  (below).
 - **kubectl** — workspaces have no cluster access by default. With kube access
   set up (`k8s/kube-access.yaml`, the `berth-kube-access` Secret, and a
   PrivilegedIntent per level in authz-proxy), `berth-kube <level>` in a
