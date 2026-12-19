@@ -233,7 +233,7 @@ app.use(express.json({ limit: '16kb' }));
 
 function runConfigSync(args) {
     return new Promise((resolve) => {
-        const child = spawn('claude-config-sync', args, { env: process.env });
+        const child = spawn('berth-config-sync', ['claude', ...args], { env: process.env });
         let stdout = '';
         let stderr = '';
         child.stdout.on('data', (c) => { stdout += c; });

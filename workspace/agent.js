@@ -340,11 +340,11 @@ function maintainToken(force = false) {
     const parse = (out) => { try { return JSON.parse(out); } catch { return {}; } };
     const opts = { timeout: 60000, encoding: 'utf8' };
 
-    execFile('claude-config-sync', ['token', 'pull', '--json'], opts, (pullErr, pullOut) => {
+    execFile('berth-config-sync', ['claude', 'token', 'pull', '--json'], opts, (pullErr, pullOut) => {
         const adopted = Boolean(parse(pullOut).adopted);
         if (adopted) console.log('[agent] adopted a newer shared token from S3');
 
-        execFile('claude-config-sync', ['token', 'push', '--json'], opts, (pushErr, pushOut) => {
+        execFile('berth-config-sync', ['claude', 'token', 'push', '--json'], opts, (pushErr, pushOut) => {
             tokenSyncRunning = false;
             const published = Boolean(parse(pushOut).pushed);
             if (published) console.log('[agent] published this pod\'s token refresh to S3');
@@ -377,7 +377,7 @@ function authFailure(absentForMs = Infinity, pane = capturePane()) {
         return {
             reason: 'no Claude credentials in this workspace',
             detail: `${CREDENTIALS_FILE} is missing; run /login in the terminal, then `
-                + '`claude-config-sync push` from the config shell.',
+                + '`berth-config-sync claude push` from the config shell.',
         };
     }
     if (creds.expired && !creds.hasRefreshToken) {

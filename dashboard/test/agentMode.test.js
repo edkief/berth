@@ -90,7 +90,7 @@ test('without token sync, an agent pod does not pull the shared login', () => {
     assert.equal(bash(script, { WORKSPACE_MODE: 'agent', WORKSPACE_TOKEN_SYNC: '0' }), '--no-token');
     assert.equal(bash(script, { WORKSPACE_MODE: 'agent', WORKSPACE_TOKEN_SYNC: '1' }), 'none');
     assert.equal(bash(script, { WORKSPACE_MODE: 'workspace', WORKSPACE_TOKEN_SYNC: '0' }), 'none');
-    assert.match(ENTRYPOINT, /claude-config-sync pull "\$\{PULL_ARGS\[@\]\}"/);
+    assert.match(ENTRYPOINT, /berth-config-sync claude pull "\$\{PULL_ARGS\[@\]\}"/);
 });
 
 test('agent mode clones, and does not launch claude remote', () => {

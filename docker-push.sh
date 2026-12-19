@@ -73,7 +73,7 @@ for target in "${TARGETS[@]}"; do
     args=(-t "${IMAGE}:${TAG_HASH}" -t "${IMAGE}:${TAG_BRANCH}")
     if [ "$TAG_LATEST" = true ]; then args+=(-t "${IMAGE}:latest"); fi
 
-    # Context is the repo root so both images can COPY shared/claude-config-sync.
+    # Context is the repo root so both images can COPY shared/berth-config-sync.
     docker build -f "${ROOT}/${target}/Dockerfile" "${NO_CACHE[@]}" "${args[@]}" "$ROOT"
 
     docker push "${IMAGE}:${TAG_HASH}"

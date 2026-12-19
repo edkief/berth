@@ -56,7 +56,7 @@ design.
 ├── workspace/          # the dev environment (fat image)
 │   ├── Dockerfile  entrypoint.sh  supervisord.conf  agent.js
 │   └── bootstrap/  clone.sh, seed-claude-config.js
-├── shared/claude-config-sync/   # S3 config sync CLI, used by both images
+├── shared/berth-config-sync/    # S3 config sync CLI, used by both images
 ├── k8s/                # manifests
 ├── docs/codex-migration.md      # the assessment behind the Codex UI, kept as background
 └── docker-push.sh
@@ -171,7 +171,7 @@ kubectl auth can-i create pods -n berth \
 Open `/config-tty/` from the dashboard, run `claude` and log in, then:
 
 ```bash
-claude-config-sync push
+berth-config-sync claude push
 ```
 
 Every workspace created afterwards inherits that config on first boot.
@@ -231,6 +231,11 @@ error rather than an obvious misconfiguration.
   runs an sshd (port 2222, keys only) whose logins land in that herdr session,
   for a native phone client such as Termius or Blink; `scp`/`rsync`/sftp work
   too. Exposing the port is up to your cluster manifests.
+  For an editor that belongs to somebody else, `GIT_SYNC_ENABLE=1` replaces your
+  GitHub key, token and commit identity with theirs: they run `berth-git setup`
+  once (GitHub login, name, email, optional SSH key) and `berth-git push` after
+  later changes. It is stored unencrypted in the editor's S3 bucket, so give
+  each user their own bucket and key.
 - **kubectl** — workspaces have no cluster access by default. With kube access
   set up (`k8s/kube-access.yaml`, the `berth-kube-access` Secret, and a
   PrivilegedIntent per level in authz-proxy), `berth-kube <level>` in a

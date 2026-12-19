@@ -22,7 +22,7 @@ function parseEnvFile(file) {
 }
 
 // Variables the dashboard reads outside config.js, or indirectly via
-// claude-config-sync, which it shells out to.
+// berth-config-sync, which it shells out to.
 const EXTRA_READS = [
     'CONFIG_TTY_PORT',
     'S3_ENDPOINT', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_BUCKET',
@@ -135,6 +135,17 @@ test('workspace/.env.example documents every var k8s/editor.yaml sets', () => {
     assert.ok(set.includes('WORKSPACE_MODE'));
     const undocumented = set.filter((v) => !documented.has(v));
     assert.deepEqual(undocumented, [], 'set by k8s/editor.yaml but undocumented');
+});
+
+test('workspace/.env.example documents the git sync settings with their defaults', () => {
+    const documented = parseEnvFile(path.join(ROOT, 'workspace', '.env.example'));
+    const cli = fs.readFileSync(path.join(ROOT, 'shared', 'berth-config-sync', 'berth-config-sync'), 'utf8');
+    const read = [...cli.matchAll(/process\.env\.(GIT_[A-Z0-9_]+)(?: \|\| '([^']*)')?/g)];
+    assert.ok(read.length >= 3);
+    for (const [, name, fallback] of read) {
+        assert.ok(documented.has(name), `${name} undocumented`);
+        if (fallback) assert.equal(documented.get(name), fallback, `${name} default drifted`);
+    }
 });
 
 test('.env.example files carry no real secrets', () => {

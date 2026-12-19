@@ -20,7 +20,7 @@ RUN curl -fsSL -o /usr/local/bin/ttyd \
         https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.x86_64 \
     && chmod +x /usr/local/bin/ttyd
 
-# rclone backs claude-config-sync.
+# rclone backs berth-config-sync.
 RUN curl -fsSL -o /tmp/rclone.zip https://downloads.rclone.org/rclone-current-linux-amd64.zip \
     && unzip -q -j /tmp/rclone.zip '*/rclone' -d /usr/local/bin \
     && chmod +x /usr/local/bin/rclone \
@@ -29,8 +29,11 @@ RUN curl -fsSL -o /tmp/rclone.zip https://downloads.rclone.org/rclone-current-li
 RUN npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code@latest \
     && npm cache clean --force
 
-COPY shared/claude-config-sync/claude-config-sync /usr/local/bin/claude-config-sync
-RUN chmod +x /usr/local/bin/claude-config-sync
+# claude-config-sync is its former name, still called from outside this repo;
+# the CLI picks its `claude` group from it.
+COPY shared/berth-config-sync/berth-config-sync /usr/local/bin/berth-config-sync
+RUN chmod +x /usr/local/bin/berth-config-sync \
+    && ln -s berth-config-sync /usr/local/bin/claude-config-sync
 
 WORKDIR /app
 # .npmrc points the @authz-proxy scope at the private registry (anonymous

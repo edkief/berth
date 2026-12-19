@@ -115,6 +115,21 @@ if [ "$WORKSPACE_MODE" = "editor" ]; then
             ;;
     esac
 fi
+# The editor user's own git credentials, synced through S3 (berth-git): editor
+# mode only. They replace the github-ssh-key Secret entirely -- copied into the
+# synced ~/.ssh it would be published as the user's, and its token in the
+# environment would win over their gh login. sshd's files leave ~/.ssh, which
+# is then on the volume: StrictModes refuses a path fsGroup made group-writable.
+export GIT_SYNC=false
+if [ "$WORKSPACE_MODE" = "editor" ]; then
+    case "${GIT_SYNC_ENABLE:-}" in
+        1|true|yes|on)
+            export GIT_SYNC=true
+            export GITHUB_TOKEN=""
+            export SSH_STATE_DIR="${SSH_STATE_DIR:-$HOME/.ssh-server}"
+            ;;
+    esac
+fi
 
 fail() {
     echo "$1" > "$STATE_DIR/error"
@@ -136,13 +151,17 @@ fi
 
 # ------------------------------------------------------------------ ssh keys
 SSH_SECRET_DIR="/run/secrets/github-ssh"
-if [ -f "$SSH_SECRET_DIR/id_rsa" ]; then
+if [ "$GIT_SYNC" = "true" ]; then
+    if [ -e "$SSH_SECRET_DIR/id_rsa" ] || [ -e "$SSH_SECRET_DIR/github_token" ]; then
+        echo "[entrypoint] WARN: GIT_SYNC_ENABLE is set; ignoring the key and token in $SSH_SECRET_DIR" >&2
+    fi
+elif [ -f "$SSH_SECRET_DIR/id_rsa" ]; then
     mkdir -p /home/ubuntu/.ssh
     cp "$SSH_SECRET_DIR/id_rsa" /home/ubuntu/.ssh/id_rsa
     chmod 600 /home/ubuntu/.ssh/id_rsa
     ssh-keyscan -H github.com >> /home/ubuntu/.ssh/known_hosts 2>/dev/null
 fi
-if [ -f "$SSH_SECRET_DIR/github_token" ]; then
+if [ "$GIT_SYNC" != "true" ] && [ -f "$SSH_SECRET_DIR/github_token" ]; then
     GITHUB_TOKEN="$(cat "$SSH_SECRET_DIR/github_token")"
     export GITHUB_TOKEN
 fi
@@ -219,6 +238,11 @@ if [ "$HERDR_CORE_SERVER" = "true" ]; then
     persist_home .local/state/herdr-core /workspace/_home/herdr-core/state
     persist_home .config/herdr-core      /workspace/_home/herdr-core/config
 fi
+# The user's gh login and SSH keys; ~/.gitconfig is a file, linked by git-sync.sh.
+if [ "$GIT_SYNC" = "true" ]; then
+    persist_home .config/gh /workspace/_home/git/gh
+    persist_home .ssh       /workspace/_home/git/ssh
+fi
 if [ ! -e "$CLAUDE_CONFIG_TARGET" ]; then
     if [ -f "$CLAUDE_CONFIG_FILE" ] && [ ! -L "$CLAUDE_CONFIG_FILE" ]; then
         mv "$CLAUDE_CONFIG_FILE" "$CLAUDE_CONFIG_TARGET"
@@ -244,9 +268,13 @@ if [ "$WORKSPACE_MODE" = "agent" ] && [ "$WORKSPACE_TOKEN_SYNC" = "0" ]; then
     PULL_ARGS+=(--no-token)
 fi
 if [ -n "${S3_ENDPOINT:-}" ]; then
-    claude-config-sync pull "${PULL_ARGS[@]}" || echo "[entrypoint] WARN: config pull failed, continuing"
+    berth-config-sync claude pull "${PULL_ARGS[@]}" || echo "[entrypoint] WARN: config pull failed, continuing"
 else
     echo "[entrypoint] S3_ENDPOINT unset; skipping config sync"
+fi
+
+if [ "$GIT_SYNC" = "true" ]; then
+    /home/ubuntu/bootstrap/git-sync.sh
 fi
 
 # Skills are synced into Claude's native directory. Codex and pi have their own

@@ -292,17 +292,21 @@ RUN printf '%s\n' \
 
 USER root
 
-# rclone backs claude-config-sync (single static binary, native S3).
+# rclone backs berth-config-sync (single static binary, native S3).
 RUN curl -fsSL -o /tmp/rclone.zip https://downloads.rclone.org/rclone-current-linux-amd64.zip \
     && unzip -q -j /tmp/rclone.zip '*/rclone' -d /usr/local/bin \
     && chmod +x /usr/local/bin/rclone \
     && rm -f /tmp/rclone.zip
 
-COPY shared/claude-config-sync/claude-config-sync /usr/local/bin/claude-config-sync
+COPY shared/berth-config-sync/berth-config-sync /usr/local/bin/berth-config-sync
 COPY workspace/supervisord.conf /etc/supervisor/conf.d/berth.conf
 COPY workspace/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY workspace/bin/berth-kube /usr/local/bin/berth-kube
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/claude-config-sync /usr/local/bin/berth-kube
+# The sync CLI picks its group from the name it is called by; claude-config-sync
+# is also its former name.
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/berth-config-sync /usr/local/bin/berth-kube \
+    && ln -s berth-config-sync /usr/local/bin/claude-config-sync \
+    && ln -s berth-config-sync /usr/local/bin/berth-git
 
 USER ubuntu
 WORKDIR /workspace
