@@ -110,7 +110,10 @@ test('the config is public-key only, one user, with herdr as the forced command'
     assert.equal(conf.StrictModes, 'yes');
     assert.equal(conf.AllowUsers, os.userInfo().username);
     assert.equal(conf.AuthorizedKeysFile, path.join(env.SSH_STATE_DIR, 'authorized_keys'));
-    assert.equal(conf.ForceCommand, SESSION);
+    // Outside ~/.ssh, the session is told where its environment file is.
+    assert.equal(conf.ForceCommand, `SSH_STATE_DIR=${env.SSH_STATE_DIR} ${SESSION}`);
+    const usual = dryRun(t, { SSH_STATE_DIR: '' });
+    assert.match(usual.stdout, new RegExp(`^ForceCommand ${SESSION}$`, 'm'));
     assert.equal(conf.Subsystem, 'sftp /usr/lib/openssh/sftp-server');
     assert.match(stdout, /^HostKey .*\/pvc\/ssh\/ssh_host_ed25519_key$/m);
 });

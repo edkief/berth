@@ -11,7 +11,8 @@
 #   1. authorized_keys is copied from the mounted Secret into ~/.ssh, mode 600.
 #      The mount itself is a symlink into a root-owned ..data dir, and fsGroup
 #      can leave its dirs group-writable; StrictModes (left on) refuses both.
-#      ~/.ssh is on the container layer under a home owned by ubuntu.
+#      ~/.ssh is on the container layer under a home owned by ubuntu. With git
+#      sync ~/.ssh is on the volume, so entrypoint.sh sets SSH_STATE_DIR.
 #   2. Host keys are generated once, on the PVC, so a client sees the same
 #      host after a restart or a reschedule. Their mode is reset each time:
 #      fsGroup can widen it, and sshd refuses a group-readable key.
@@ -75,6 +76,12 @@ done
     done
 } > "$STATE_DIR/berth-env"
 chmod 600 "$STATE_DIR/berth-env"
+
+# A session starts with no environment, so tell it where berth-env is when that
+# is not its default.
+if [ "$STATE_DIR" != "$HOME/.ssh" ]; then
+    SESSION="SSH_STATE_DIR=$(printf %q "$STATE_DIR") $SESSION"
+fi
 
 # 4. config. Not the distro's /etc/ssh/sshd_config, which assumes a root sshd.
 CONFIG="$STATE_DIR/sshd_config"

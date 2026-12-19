@@ -305,7 +305,8 @@ COPY workspace/bin/berth-kube /usr/local/bin/berth-kube
 # The sync CLI picks its group from the name it is called by; claude-config-sync
 # is also its former name.
 RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/berth-config-sync /usr/local/bin/berth-kube \
-    && ln -s berth-config-sync /usr/local/bin/claude-config-sync
+    && ln -s berth-config-sync /usr/local/bin/claude-config-sync \
+    && ln -s berth-config-sync /usr/local/bin/berth-git
 
 USER ubuntu
 WORKDIR /workspace

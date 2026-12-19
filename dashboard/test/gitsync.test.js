@@ -292,3 +292,116 @@ test('empty GITHUB_TOKEN and GH_TOKEN do not mask the gh login', { skip: !has('g
         { env, encoding: 'utf8', input: 'protocol=https\nhost=github.com\n\n' });
     assert.match(helper.stdout, new RegExp(`password=${TOKEN}`));
 });
+
+// ------------------------------------------------------------------ at boot
+
+const WORKSPACE = path.join(__dirname, '..', '..', 'workspace');
+const ENTRYPOINT = fs.readFileSync(path.join(WORKSPACE, 'entrypoint.sh'), 'utf8');
+
+/** The entrypoint's text from `from` up to and including the next `to`. */
+function slice(from, to) {
+    const a = ENTRYPOINT.indexOf(from);
+    const z = ENTRYPOINT.indexOf(to, a);
+    assert.ok(a >= 0 && z > a, `${from} not found in entrypoint.sh`);
+    return ENTRYPOINT.slice(a, z + to.length);
+}
+
+/** One container start on `volumeDir`, in a fresh home that looks like the image's. */
+function boot(b, volumeDir, extra = {}) {
+    const home = fs.mkdtempSync(path.join(b.root, 'home-'));
+    const etc = path.join(home, 'etc');
+    const secret = path.join(home, 'secret');
+    fs.mkdirSync(etc);
+    fs.mkdirSync(secret);
+    fs.writeFileSync(path.join(home, '.gitconfig'), '[user]\n\tname = Image Owner\n\temail = owner@example.com\n');
+    fs.writeFileSync(path.join(secret, 'id_rsa'), 'owner key');
+    fs.writeFileSync(path.join(secret, 'github_token'), 'owner-token');
+    // sudo, with /etc redirected; ssh-keyscan offline.
+    fs.writeFileSync(path.join(b.bin, 'sudo'), `#!/bin/bash\nexec "\${@/#\\/etc\\/ssh\\//${etc}/}"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(b.bin, 'ssh-keyscan'), '#!/bin/sh\n', { mode: 0o755 });
+    const link = path.join(b.bin, 'berth-config-sync');
+    if (!fs.existsSync(link)) fs.symlinkSync(CLI, link);
+
+    const env = {
+        PATH: `${b.bin}:${process.env.PATH}`, HOME: home, WORKSPACE_MODE: 'editor', GIT_SYNC_ENABLE: '1',
+        GITHUB_TOKEN: 'pod-token', GIT_CONFIG_SYSTEM: path.join(etc, 'gitconfig'), GIT_SYNC_DIR: volumeDir,
+        S3_ENDPOINT: 'http://s3.test', S3_ACCESS_KEY_ID: 'k', S3_SECRET_ACCESS_KEY: 's', ...extra,
+    };
+    const script = [
+        slice('export GIT_SYNC=false', '\nfi\n'),
+        slice('SSH_SECRET_DIR="/run/secrets/github-ssh"', 'export GH_TOKEN="${GITHUB_TOKEN:-}"\n'),
+        slice('persist_home() {', '\n}\n'),
+        slice('if [ "$GIT_SYNC" = "true" ]; then\n    persist_home', '\nfi\n'),
+        slice('if [ "$GIT_SYNC" = "true" ]; then\n    /home/ubuntu/bootstrap/git-sync.sh', '\nfi\n'),
+        'echo "GH_TOKEN=[$GH_TOKEN] SSH_STATE_DIR=[${SSH_STATE_DIR:-}]"',
+    ].join('\n')
+        .replaceAll('/run/secrets/github-ssh', secret)
+        .replaceAll('/home/ubuntu/bootstrap', path.join(WORKSPACE, 'bootstrap'))
+        .replaceAll('/home/ubuntu', home)
+        .replaceAll('/workspace/_home/git', volumeDir);
+    const r = spawnSync('/bin/bash', ['-uc', script], { env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return {
+        home, etc, env, out: r.stdout + r.stderr,
+        git: (...args) => spawnSync('git', args, { env: { ...env, GITHUB_TOKEN: '' }, cwd: home, encoding: 'utf8' }),
+    };
+}
+
+test('at boot: no identity until one is set, and it lasts across restarts and volumes', () => {
+    const b = bucket();
+    const vol = path.join(b.root, 'boot-a');
+    const one = boot(b, vol);
+    assert.match(one.out, /GH_TOKEN=\[\]/, 'the Secret and the pod token are not used');
+    assert.match(one.out, /ignoring the key and token/);
+    assert.match(one.out, /run 'berth-git setup'/);
+    assert.ok(!fs.existsSync(path.join(one.home, '.ssh', 'id_rsa')));
+    assert.match(one.out, /SSH_STATE_DIR=\[[^\]]*\/\.ssh-server\]/);
+
+    one.git('init', '-q', 'repo');
+    const refused = one.git('-C', 'repo', 'commit', '--allow-empty', '-m', 'x');
+    assert.notEqual(refused.status, 0);
+    assert.equal(fs.statSync(path.join(one.etc, 'gitconfig')).mode & 0o044, 0o044, 'readable by the user');
+    assert.match(fs.readFileSync(path.join(one.etc, 'gitconfig'), 'utf8'), /gh auth git-credential/);
+    assert.match(fs.readFileSync(path.join(one.etc, 'ssh_known_hosts'), 'utf8'), /^github\.com ssh-ed25519 /m);
+
+    // What the user does in a terminal lands on the volume, through the links.
+    one.git('config', '--global', 'user.name', 'Tenant');
+    one.git('config', '--global', 'user.email', 't@example.com');
+    assert.equal(one.git('-C', 'repo', 'commit', '--allow-empty', '-m', 'x').status, 0);
+    fs.writeFileSync(path.join(one.home, '.ssh', 'id_ed25519'), KEY);
+    fs.chmodSync(path.join(vol, 'ssh', 'id_ed25519'), 0o660); // what fsGroup can do to it
+
+    const two = boot(b, vol); // restart, nothing pushed yet
+    assert.equal(two.git('config', 'user.name').stdout.trim(), 'Tenant');
+    assert.equal(fs.statSync(path.join(two.home, '.ssh', 'id_ed25519')).mode & 0o777, 0o600);
+
+    const push = spawnSync('berth-config-sync', ['git', 'push'], { env: two.env, encoding: 'utf8' });
+    assert.equal(push.status, 0, push.stderr);
+    const three = boot(b, path.join(b.root, 'boot-b')); // an empty volume
+    assert.equal(three.git('config', 'user.email').stdout.trim(), 't@example.com');
+    assert.equal(fs.readFileSync(path.join(three.home, '.ssh', 'id_ed25519'), 'utf8'), KEY);
+});
+
+test('at boot: unpushed changes are kept, and S3 being down does not stop it', () => {
+    const b = bucket();
+    const vol = path.join(b.root, 'boot-c');
+    volume(b, FULL).ok('push');
+    boot(b, vol);
+    fs.writeFileSync(path.join(vol, 'ssh', 'config'), 'Host mine\n');
+    assert.match(boot(b, vol).out, /not pushed/);
+    assert.equal(fs.readFileSync(path.join(vol, 'ssh', 'config'), 'utf8'), 'Host mine\n');
+    fs.writeFileSync(path.join(b.root, 'down'), '');
+    assert.match(boot(b, vol).out, /git credentials not pulled/);
+});
+
+test('at boot: without the flag, or outside the editor, nothing changes', () => {
+    const b = bucket();
+    for (const extra of [{ GIT_SYNC_ENABLE: '' }, { WORKSPACE_MODE: 'workspace' }, { WORKSPACE_MODE: 'agent' }]) {
+        const vol = path.join(b.root, `off-${n++}`);
+        const r = boot(b, vol, extra);
+        assert.ok(!fs.existsSync(vol));
+        assert.equal(r.git('config', 'user.name').stdout.trim(), 'Image Owner');
+        assert.equal(fs.readFileSync(path.join(r.home, '.ssh', 'id_rsa'), 'utf8'), 'owner key');
+        assert.match(r.out, /GH_TOKEN=\[owner-token\] SSH_STATE_DIR=\[\]/);
+    }
+});
