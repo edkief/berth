@@ -128,7 +128,7 @@ Skills can keep their existing additive policy through the shared directory;
 Claude-specific `agents/` and `commands/` still need an explicit Codex-only
 policy decision.
 
-Everything in `shared/claude-config-sync/` below the allowlist is agent-agnostic
+Everything in `shared/berth-config-sync/` below the allowlist is agent-agnostic
 and stays: the rclone transport and its 0600 config file, the root-level
 `manifest.json`, the optimistic version check and exit 3, `catMaybe()` folding an
 empty body into missing, the missing-vs-failed distinction, and `status` never
@@ -150,7 +150,7 @@ Multi-Attach window, and the shape of the `/healthz` → relaunch → `/livez` l
 |---|---|
 | `workspace/entrypoint.sh` | install `@openai/codex`, change the launch line, register MCP servers via `config.toml` rather than `claude mcp add` |
 | `workspace/agent.js` | process match and its marker, `AUTH_PATTERNS`, credentials path and shape, relaunch command — ~150 lines |
-| `shared/claude-config-sync/` | allowlist, TOML merge, drop the `.claude.json` path |
+| `shared/berth-config-sync/` | allowlist, TOML merge, drop the `.claude.json` path |
 | `dashboard/lib/` | delete `tokenCheck.js` and `tokenRefresh.js`, and the `/api/config/token*` routes and UI banner |
 | env contract | `dashboard/.env.example`, `workspace/.env.example`, and the two tests asserting they match the code |
 | `CLAUDE.md` | substantial rewrite |

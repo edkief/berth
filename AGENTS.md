@@ -14,9 +14,11 @@ and the `berth-ws-<repo>-<hash>` names `dashboard/lib/naming.js` generates for
 every workspace Pod and PVC.
 
 The `claude-*` names that remain are **Claude Code's own config bundle**, not
-this product: `claude-config-sync`, the `claude-config-s3-rw`/`-ro` secrets,
-the `claude-config` bucket, `~/.claude`. Those belong to the thing being
-synced and must not be rebranded. Nothing else in the repo should say
+this product: the `claude-config-s3-rw`/`-ro` secrets, the `claude-config`
+bucket, `~/.claude`. Those belong to the thing being synced and must not be
+rebranded. The CLI that syncs it is Berth's and carries more than Claude's
+config, so it is `berth-config-sync` (#45); `claude-config-sync` survives only
+as a symlink to it, for callers outside this repo. Nothing else in the repo should say
 `claude-workstation`, `claude-dashboard`, `claude-workspace`, `claude-ws-*` or
 `claude.kieffer.me/*` — the pre-split single-pod manifests and their migration
 steps were deleted rather than renamed, since a rename would have made them
@@ -89,6 +91,7 @@ which is the reason this design replaced the previous single-pod one.
 | `k8s/editor.yaml` + `entrypoint.sh` `WORKSPACE_MODE=editor` | The standalone editor: Deployment, PVC, Service, Ingress, and the bootstrap/agent mode it runs in (`editorHealth()` in `agent.js`) |
 | `supervisord.conf` `[program:herdr]` + `entrypoint.sh` `HERDR_SERVER` | The editor's opt-in background herdr server, its PVC state |
 | `workspace/bootstrap/herdr-agents.sh` | At boot, herdr's integrations for Claude, Codex and pi, and its skill, so agents in its panes can reach each other |
+| `workspace/bootstrap/git-sync.sh` + `entrypoint.sh` `GIT_SYNC` | The editor's opt-in own git credentials: volume, system git config, host keys, boot pull |
 | `workspace/bootstrap/link-shared-skills.sh` | Links Codex's and pi's skills directories to the S3-backed `~/.claude/skills` |
 | `supervisord.conf` `[program:herdr-core]` + `entrypoint.sh` `HERDR_CORE_SERVER` | The editor's opt-in herdr-core (`hc`), what the herdr app attaches to over SSH |
 | `supervisord.conf` `[program:ovis]` + `bootstrap/ovis.sh` + `entrypoint.sh` `OVIS_SERVER` | The editor's opt-in Ovis, a browser/PWA frontend on its herdr server, served at `ovis.kieffer.me` |
@@ -104,7 +107,7 @@ which is the reason this design replaced the previous single-pod one.
 | `workspace/agent.js` | In-pod health/disk endpoint (this is why we need no `pods/exec`); also discovers the live Claude Remote URL from the pane |
 | `workspace/supervisord.conf` | Runs ttyd, `codexapp` (Codex UI), the agent and Postgres; holds Ralph's daemon, which the agent starts |
 | `workspace/bootstrap/clone.sh` | Clone/refresh into `/workspace/<branch-slug>` |
-| `shared/claude-config-sync/` | S3 sync CLI, copied into **both** images |
+| `shared/berth-config-sync/` | S3 sync CLI, copied into **both** images |
 | `k8s/dashboard.yaml` | SA, Role, RoleBinding, PVC, PriorityClass, ResourceQuotas, Deployment, Service, Ingress |
 | `dashboard/lib/kubeAccess.js` + `lib/ciba.js` | The kubectl-access broker: polls workspace agents for a request, runs authz-proxy's CIBA approval (via `@authz-proxy/sdk`), verifies it, mints a token that dies with the pod |
 | `workspace/kube-access.js` + `workspace/bin/berth-kube` | The in-pod half: the agent's `/kube/*` endpoints and the scriptlet that calls them |
@@ -529,7 +532,7 @@ restart. `herdr` in any terminal attaches.
   `~/.claude/skills/herdr`, which Codex's and pi's skills links expose to them
   too. It comes from the installed binary every boot, so it never drifts from
   the pin, and a failure keeps the previous copy. It is also machine-local:
-  `claude-config-sync push` leaves it out, which makes `herdr` a reserved skill
+  `berth-config-sync claude push` leaves it out, which makes `herdr` a reserved skill
   name.
 - **Never readiness or liveness.** Agents in its panes share the editor
   container's memory limit.
@@ -637,6 +640,47 @@ panes do not run through `hc`.
   supervised core (which inherits the pod env) agreeing.
 - **Never readiness or liveness**, like herdr.
 
+### Git credentials (editor only, `GIT_SYNC_ENABLE`)
+
+By default the editor's git credentials are the `github-ssh-key` Secret and the
+identity baked into the image: the owner's. With `GIT_SYNC_ENABLE=1` they are
+the user's own, set up once with `berth-git setup` and kept in S3, for an editor
+that belongs to somebody else. Off in this repo's `k8s/editor.yaml`.
+
+- **What is synced**: `~/.config/gh/{hosts,config}.yml`, the regular files in
+  `~/.ssh`, and `~/.gitconfig`, as one object, `GIT_S3_KEY` (default
+  `auth/git.json`) in the token's bucket (`AUTH_S3_BUCKET`, else `S3_BUCKET`),
+  outside the versioned bundle. Not encrypted: the S3 key is the gate, as for
+  the Claude token, so each user needs a bucket of their own. Like the token, it
+  is not gated on `CONFIG_PUSH_POLICY`.
+- **On the volume**, `/workspace/_home/git/` (`GIT_SYNC_DIR`), with the home
+  paths linked to it, so `gh auth login` or `git config --global` in a
+  terminal survives a restart even before a push. Modes are reset at each boot:
+  `fsGroup` can widen them, and ssh refuses such a key.
+- **Neither side is overwritten unasked.** `sync-state.json` holds the
+  generation and a hash of what was last synced. A pull adopts the remote only
+  over an empty or unedited volume (deletions included); over unpushed edits it
+  keeps them and exits 3, and `--force` backs them up first. A push exits 3 if
+  the remote moved. `known_hosts` is merged and never counts as an edit.
+- **`berth-git setup`** runs `gh auth login` (gh itself takes the browser code
+  or pasted token), asks for name and email, offers an SSH key, then pushes. No
+  command prints a secret; errors never quote the object's content.
+- **At boot** (`bootstrap/git-sync.sh`, never failing the boot): the baked-in
+  `~/.gitconfig` is replaced, and the *system* git config gets
+  `user.useConfigOnly=true` (no identity, no commit) and gh as the credential
+  helper, so neither ends up in the user's synced file. GitHub's published host
+  keys (`bootstrap/github_known_hosts`) go to `/etc/ssh/ssh_known_hosts`; if
+  GitHub rotates one, update that file.
+- **The `github-ssh-key` Secret is ignored**, with a warning if mounted, and
+  `GITHUB_TOKEN` is emptied: the key would be published as the user's, and a
+  token in the environment wins over a gh login. An empty one does not.
+- **sshd's files are never published**: `berth-env` holds the pod's tokens.
+  They also move to `~/.ssh-server` (`SSH_STATE_DIR`), since `~/.ssh` is on the
+  volume and StrictModes refuses a group-writable path.
+- **Editor mode only, in the CLI too**: `setup`, `pull` and `push` refuse
+  elsewhere, where `~/.ssh` holds the shared key. An SSH login has no S3
+  settings in its environment, so run `berth-git` from VS Code or herdr.
+
 ### Ovis (editor only, `OVIS_ENABLE`)
 
 [Ovis](https://github.com/ovis-sh/ovis) is a browser and phone frontend on
@@ -721,7 +765,7 @@ here proxies into it: the caller talks to its runner.
 - **No shared login.** The pod brings its own credential,
   `CLAUDE_CODE_OAUTH_TOKEN` (which, like `ANTHROPIC_API_KEY`, stops a missing
   credentials file reading as `auth-failed`). `WORKSPACE_TOKEN_SYNC` defaults
-  to 0 here, and with it 0 the boot pull is `claude-config-sync pull
+  to 0 here, and with it 0 the boot pull is `berth-config-sync claude pull
   --no-token`: refresh tokens rotate, so a pod holding the shared login that
   renews it without publishing would leave every other holder a dead copy.
   Settings, skills and plugins still pull, read-only S3 keys included. An
@@ -953,6 +997,7 @@ branch checkout and `_home/`), proxied at `/files/<id>/` and linked as
   _home/herdr/{config,state,home}/ ← editor only, with HERDR_ENABLE
   _home/herdr-core/{state,config}/ ← editor only, with HERDR_CORE_ENABLE
   _home/ssh/                ← editor only, with SSH_ENABLE: sshd host keys
+  _home/git/{gh,ssh,gitconfig} ← editor only, with GIT_SYNC_ENABLE
   _home/ovis/               ← editor only, with OVIS_ENABLE: OVIS_STATE_DIR
   main/                     ← checkout
   feature-x/                ← checkout
@@ -1029,14 +1074,20 @@ generation counter — `AUTH_S3_BUCKET`/`AUTH_S3_KEY`, defaulting to
 `~/.claude`, so a workspace bootstrap is still one command.
 
 ```bash
-claude-config-sync pull     # workspace entrypoint, dashboard boot (config + token)
-claude-config-sync push     # after editing in the config shell
-claude-config-sync status   # local vs remote divergence
-claude-config-sync token pull|push|status
+berth-config-sync claude pull     # workspace entrypoint, dashboard boot (config + token)
+berth-config-sync claude push     # after editing in the config shell
+berth-config-sync claude status   # local vs remote divergence
+berth-config-sync claude token pull|push|status
+berth-config-sync git setup|pull|push|status   # an editor user's git credentials
 ```
 
 Exit codes: `0` ok, `1` error, `3` stale (remote moved since your last pull),
 `4` forbidden by `CONFIG_PUSH_POLICY`.
+
+The first argument is the group. Called through a symlink, the CLI takes the
+group from that name: `claude-config-sync pull` is `claude pull`, `berth-git
+push` is `git push`. Symlinks, not shell aliases, which agents and scripts do
+not load. The `git` group is described under *Git credentials*.
 
 **Missing is not the same as failed.** rclone exits 3/4 for "not found";
 everything else (SigV4 mismatch from a wrong `S3_REGION`, `AccessDenied`, TLS,
@@ -1046,7 +1097,9 @@ failure, and made `push` skip its version check — a null manifest reads as an
 empty remote — and clobber whatever was there. Missing does not always
 arrive as an exit code, though: the server can answer a `cat` for an absent
 key with an *empty body and exit 0*, so `catMaybe()` folds empty into
-missing (every caller wants JSON; a zero-byte object is not JSON). Three
+missing (every caller wants JSON; a zero-byte object is not JSON). The reverse
+also happens: S3 refuses an unknown key with "…does not exist in our records",
+so `isMissing()` rules out a refused request before reading the wording. Three
 rules follow:
 
 - `manifest.json` lives at the bucket **root**, entries under `S3_PREFIX`.
@@ -1326,14 +1379,14 @@ CI builds run through the cluster's Tekton pipeline, configured by
 Three things about the build that are easy to get wrong:
 
 - **Both builds use the repo root as context** (`context: .`), because each
-  `COPY`s `shared/claude-config-sync/`. Neither can be scoped to its own
+  `COPY`s `shared/berth-config-sync/`. Neither can be scoped to its own
   subdirectory. `.dockerignore` is what keeps that context small.
 - **The dashboard build needs `npm.kieffer.me`.** `@authz-proxy/sdk` is a
   hard dependency (anonymous reads, scoped by `dashboard/.npmrc`), so an
   unreachable registry fails the dashboard build. The workspace image only
   installs Ralph from it, best-effort.
 - **`shared/**` appears in both `paths` filters**, so a change to
-  `claude-config-sync` rebuilds both images — it ships inside each.
+  `berth-config-sync` rebuilds both images — it ships inside each.
 
 `docker-push.sh` mirrors the same naming (`REGISTRY`, `REPO_NAME`) and the same
 `:latest`-only-on-`main` policy, so a local build and a pipeline build are
