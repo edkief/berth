@@ -27,7 +27,7 @@ const EXTRA_READS = [
     'CONFIG_TTY_PORT',
     'S3_ENDPOINT', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_BUCKET',
     'S3_REGION', 'S3_PROVIDER', 'S3_FORCE_PATH_STYLE', 'S3_PREFIX',
-    'AUTH_S3_BUCKET', 'AUTH_S3_KEY',
+    'AUTH_S3_BUCKET', 'AUTH_S3_KEY', 'S3_ENCRYPTION_KEY', 'S3_ENCRYPTION_REQUIRED',
 ];
 
 test('dashboard/.env.example documents exactly what the code reads', () => {
@@ -137,10 +137,10 @@ test('workspace/.env.example documents every var k8s/editor.yaml sets', () => {
     assert.deepEqual(undocumented, [], 'set by k8s/editor.yaml but undocumented');
 });
 
-test('workspace/.env.example documents the git sync settings with their defaults', () => {
+test('workspace/.env.example documents the git sync and encryption settings with their defaults', () => {
     const documented = parseEnvFile(path.join(ROOT, 'workspace', '.env.example'));
     const cli = fs.readFileSync(path.join(ROOT, 'shared', 'berth-config-sync', 'berth-config-sync'), 'utf8');
-    const read = [...cli.matchAll(/process\.env\.(GIT_[A-Z0-9_]+)(?: \|\| '([^']*)')?/g)];
+    const read = [...cli.matchAll(/process\.env\.((?:GIT|S3_ENCRYPTION)_[A-Z0-9_]+)(?: \|\| '([^']*)')?/g)];
     assert.ok(read.length >= 3);
     for (const [, name, fallback] of read) {
         assert.ok(documented.has(name), `${name} undocumented`);
@@ -151,7 +151,7 @@ test('workspace/.env.example documents the git sync settings with their defaults
 test('.env.example files carry no real secrets', () => {
     for (const f of ['dashboard/.env.example', 'workspace/.env.example']) {
         const documented = parseEnvFile(path.join(ROOT, f));
-        for (const key of ['S3_SECRET_ACCESS_KEY', 'S3_ACCESS_KEY_ID', 'GITHUB_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'KUBE_ACCESS_CLIENT_SECRET']) {
+        for (const key of ['S3_SECRET_ACCESS_KEY', 'S3_ACCESS_KEY_ID', 'S3_ENCRYPTION_KEY', 'GITHUB_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'KUBE_ACCESS_CLIENT_SECRET']) {
             const value = documented.get(key);
             if (value === undefined) continue;
             assert.equal(value, '', `${f}: ${key} must be left empty`);

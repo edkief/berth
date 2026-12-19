@@ -650,8 +650,9 @@ that belongs to somebody else. Off in this repo's `k8s/editor.yaml`.
 - **What is synced**: `~/.config/gh/{hosts,config}.yml`, the regular files in
   `~/.ssh`, and `~/.gitconfig`, as one object, `GIT_S3_KEY` (default
   `auth/git.json`) in the token's bucket (`AUTH_S3_BUCKET`, else `S3_BUCKET`),
-  outside the versioned bundle. Not encrypted: the S3 key is the gate, as for
-  the Claude token, so each user needs a bucket of their own. Like the token, it
+  outside the versioned bundle. The S3 key is the gate, as for the Claude
+  token, so each user needs a bucket of their own, and should have an
+  encryption key (see *Encryption*). Like the token, it
   is not gated on `CONFIG_PUSH_POLICY`.
 - **On the volume**, `/workspace/_home/git/` (`GIT_SYNC_DIR`), with the home
   paths linked to it, so `gh auth login` or `git config --global` in a
@@ -1079,6 +1080,7 @@ berth-config-sync claude push     # after editing in the config shell
 berth-config-sync claude status   # local vs remote divergence
 berth-config-sync claude token pull|push|status
 berth-config-sync git setup|pull|push|status   # an editor user's git credentials
+berth-config-sync rekey --new-key-file F       # change the encryption key
 ```
 
 Exit codes: `0` ok, `1` error, `3` stale (remote moved since your last pull),
@@ -1127,6 +1129,8 @@ inline connection string (which would put the secret key in `ps` output).
 | `S3_PROVIDER` | no | `Other` | rclone has **no** `Garage` provider value; `Other` is correct |
 | `S3_FORCE_PATH_STYLE` | no | `true` | Garage serves `endpoint/bucket/key`, not `bucket.endpoint/key` |
 | `S3_PREFIX` | no | `config` | |
+| `S3_ENCRYPTION_KEY` | no | — | Encrypts everything stored (see *Encryption*) |
+| `S3_ENCRYPTION_REQUIRED` | no | — | `1`: refuse to use S3 without a key |
 | `CLAUDE_JSON_PATH` | no | `$HOME/.claude.json` | Override; used by the seed Job |
 
 Verified against a live S3-compatible server: path-style addressing
@@ -1226,6 +1230,41 @@ workspaces are covered separately by the agent's `auth-failed` stage, and by its
 
 Agent-mode pods (see *Agent mode*) stay out of this exchange by default: they
 neither pull the shared login nor sync it.
+
+### Encryption (opt-in, `S3_ENCRYPTION_KEY`)
+
+With a key set, everything the CLI stores (manifest, config entries, Claude
+token, git credentials) is encrypted before it leaves the pod, so a leaked S3
+key or a copy of Garage's disks does not give away the logins. Meant for
+editors that belong to somebody else: one bucket **and** one key each. The
+owner's bucket has none.
+
+- **rclone's `crypt`, not our own.** `rcloneConfigBody()` puts a crypt remote
+  named `cfg` over the S3 one, so every path and call site is the same with and
+  without a key. Contents only: object names stay readable.
+- **The key** is at least 32 characters without whitespace (`openssl rand
+  -base64 32`), in the same Secret as the S3 credentials, so every pod that
+  gets those gets it. Every pod sharing a bucket needs the same one; with
+  `CONFIG_PUSH_POLICY` in use, that is both Secrets. It never reaches argv, a
+  log or `status`, which says only `on`, `off` or what is wrong.
+- **Never plain text by accident.** A wrong key, or a key on plain data, makes
+  rclone fail. *No* key on encrypted data does not: it would parse as a corrupt
+  object, which a push repairs by overwriting it. `rclone()` recognises the
+  header and throws, `--force` included. An empty bucket has no header, hence
+  `S3_ENCRYPTION_REQUIRED=1`: set it in the manifest, apart from the Secret, so
+  losing the Secret's key stops the sync. At boot all of these warn, and the
+  pod starts without synced data.
+- **`rekey`** moves a bucket to a new key, or from plain to encrypted. It alone
+  takes keys from files: `--new-key-file`, and `--current-key-file`, which
+  defaults to `S3_ENCRYPTION_KEY` (neither: the data is plain). So it works in
+  the pod, and outside it with just the `S3_*` settings. It checks every object
+  before writing any and reads each one back; running it again finishes an
+  interrupted run. Afterwards change the Secret and restart the pods: until
+  then their syncs fail with *wrong key* and change nothing.
+- **Losing the key loses the data.** Keep a copy outside the cluster.
+- **What it is not**: protection from anyone who can read the Secret or enter
+  the pod, nor from objects being deleted or rolled back. The bucket per user is
+  still what separates them.
 
 ### `CONFIG_PUSH_POLICY`
 
