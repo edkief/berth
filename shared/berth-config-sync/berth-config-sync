@@ -177,7 +177,13 @@ function rcloneConfigPath() {
 const RCLONE_NOT_FOUND = new Set([3, 4]);
 const NOT_FOUND_TEXT = /(object|directory|file) not found|doesn't exist|does not exist/i;
 
+// A refused request is never a missing object, whatever its wording: S3 answers
+// an unknown (revoked, rotated) key with "The AWS Access Key Id you provided
+// does not exist in our records", which NOT_FOUND_TEXT would match.
+const REFUSED_TEXT = /InvalidAccessKeyId|access key|StatusCode: 40[13]/i;
+
 function isMissing(code, detail = '') {
+    if (REFUSED_TEXT.test(detail)) return false;
     return RCLONE_NOT_FOUND.has(code) || NOT_FOUND_TEXT.test(detail);
 }
 

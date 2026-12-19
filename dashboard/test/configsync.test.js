@@ -454,3 +454,11 @@ test('the claude-config-sync symlink still runs the claude group', () => {
     // Without a group it is a usage error, not a silent default.
     assert.throws(() => execFileSync(process.execPath, [MODULE, 'pull'], { env, stdio: 'pipe' }), { status: 2 });
 });
+
+test('an unknown access key is an error, not a missing object', () => {
+    const detail = 'operation error S3: ListObjects, https response error StatusCode: 403, '
+        + 'api error InvalidAccessKeyId: The AWS Access Key Id you provided does not exist in our records.';
+    assert.equal(sync.isMissing(1, detail), false);
+    assert.equal(sync.isMissing(1, 'object not found'), true);
+    assert.equal(sync.isMissing(4, ''), true);
+});
