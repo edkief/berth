@@ -7,8 +7,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-const MODULE = path.join(__dirname, '..', '..', 'shared', 'claude-config-sync',
-                         'claude-config-sync');
+const MODULE = path.join(__dirname, '..', '..', 'shared', 'berth-config-sync',
+                         'berth-config-sync');
 const sync = require(MODULE);
 
 test('push strips machine-specific and cache keys from .claude.json', () => {
@@ -144,7 +144,7 @@ test('push publishes settings.json without the herdr hook, leaving the local fil
         'exit 0',
     ].join('\n'), { mode: 0o755 });
 
-    execFileSync(process.execPath, [MODULE, 'push'], {
+    execFileSync(process.execPath, [MODULE, 'claude', 'push'], {
         env: { ...process.env, HOME: dir, CLAUDE_CONFIG_DIR: path.join(dir, '.claude'),
                CLAUDE_JSON_PATH: path.join(dir, '.claude.json'),
                PATH: `${bin}:${process.env.PATH}`, S3_ENDPOINT: 'http://s3.test',
@@ -174,7 +174,7 @@ test("push leaves herdr's machine-local skill out of the bundle, and only that",
         'exit 0',
     ].join('\n'), { mode: 0o755 });
 
-    execFileSync(process.execPath, [MODULE, 'push'], {
+    execFileSync(process.execPath, [MODULE, 'claude', 'push'], {
         env: { ...process.env, HOME: dir, CLAUDE_CONFIG_DIR: path.join(dir, '.claude'),
                CLAUDE_JSON_PATH: path.join(dir, '.claude.json'),
                PATH: `${bin}:${process.env.PATH}`, S3_ENDPOINT: 'http://s3.test',
@@ -432,4 +432,25 @@ test('an unreadable auth object is absent to a pull, never adopted', () => {
     // Present but unusable is an error, not silent adoption of nothing.
     assert.match(JSON.parse(run('{}')).error, /no OAuth access token/);
     assert.match(JSON.parse(run('not json')).error, /not valid JSON/);
+});
+
+test('the group comes from the name the CLI is called by, or the first argument', () => {
+    const r = sync.resolveGroup;
+    assert.deepEqual(r('/usr/local/bin/berth-config-sync', ['claude', 'token', 'pull']),
+        { group: 'claude', argv: ['token', 'pull'] });
+    assert.deepEqual(r('/usr/local/bin/claude-config-sync', ['token', 'pull']),
+        { group: 'claude', argv: ['token', 'pull'] });
+    assert.equal(r('/usr/local/bin/berth-config-sync', []).group, undefined);
+});
+
+test('the claude-config-sync symlink still runs the claude group', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'synclink-'));
+    const link = path.join(dir, 'claude-config-sync');
+    fs.symlinkSync(MODULE, link);
+    const env = { PATH: process.env.PATH, HOME: dir };
+    const run = (file, ...args) => JSON.parse(execFileSync(process.execPath, [file, ...args, '--json'], { env, encoding: 'utf8' }));
+    assert.deepEqual(run(link, 'status'), run(MODULE, 'claude', 'status'));
+    assert.deepEqual(run(link, 'token', 'status'), run(MODULE, 'claude', 'token', 'status'));
+    // Without a group it is a usage error, not a silent default.
+    assert.throws(() => execFileSync(process.execPath, [MODULE, 'pull'], { env, stdio: 'pipe' }), { status: 2 });
 });

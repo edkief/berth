@@ -13,7 +13,7 @@ const CREDENTIALS_FILE = path.join(CLAUDE_DIR, '.credentials.json');
 /**
  * Is the shared Claude login still good?
  *
- * This is the credentials file that `claude-config-sync push` distributes and
+ * This is the credentials file that `berth-config-sync claude push` distributes and
  * every *new* workspace pulls at bootstrap, so when it goes bad the failure
  * mode is "every session started from now on cannot log in" -- previously
  * visible only as a workspace stuck on "starting Claude…".
@@ -83,7 +83,7 @@ function classify(parsed, { now = Date.now(), warnMs = cfg.tokenWarnMs } = {}) {
             ? { ...base,
                 state: 'stale',
                 message: 'the shared token is expired; its refresh token may already have been '
-                    + 'rotated by a running workspace — run `claude-config-sync push` from the '
+                    + 'rotated by a running workspace — run `berth-config-sync claude push` from the '
                     + 'config shell to distribute a current one' }
             : { ...base,
                 state: 'expired',

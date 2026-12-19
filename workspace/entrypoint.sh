@@ -244,7 +244,7 @@ if [ "$WORKSPACE_MODE" = "agent" ] && [ "$WORKSPACE_TOKEN_SYNC" = "0" ]; then
     PULL_ARGS+=(--no-token)
 fi
 if [ -n "${S3_ENDPOINT:-}" ]; then
-    claude-config-sync pull "${PULL_ARGS[@]}" || echo "[entrypoint] WARN: config pull failed, continuing"
+    berth-config-sync claude pull "${PULL_ARGS[@]}" || echo "[entrypoint] WARN: config pull failed, continuing"
 else
     echo "[entrypoint] S3_ENDPOINT unset; skipping config sync"
 fi

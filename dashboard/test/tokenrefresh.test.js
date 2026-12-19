@@ -37,7 +37,7 @@ test('the free trigger comes first; only the fallback rung spends tokens', () =>
 });
 
 test('TOKEN_AUTO_REFRESH=0 restores the report-only watchdog and spawns nothing', () => {
-    // PATH is emptied: if the loop tried to run claude or claude-config-sync
+    // PATH is emptied: if the loop tried to run claude or berth-config-sync
     // despite the kill switch, the spawn would fail and the action would be
     // anything but "disabled".
     const out = inChild(

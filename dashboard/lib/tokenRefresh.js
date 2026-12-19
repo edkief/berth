@@ -84,7 +84,7 @@ function run(file, args, { cwd } = {}) {
 }
 
 async function configSync(args) {
-    const result = await run('claude-config-sync', args);
+    const result = await run('berth-config-sync', ['claude', ...args]);
     let parsed = null;
     try { parsed = JSON.parse(result.stdout); } catch { /* not JSON: use the text */ }
     return { ...result, parsed };

@@ -77,7 +77,7 @@ test('herdr state is on the PVC, and its integrations follow the config pull', (
     ]) {
         assert.match(ENTRYPOINT, new RegExp(`persist_home ${link.replace(/\./g, '\\.')}\\s+${target}`));
     }
-    const pull = ENTRYPOINT.indexOf('claude-config-sync pull');
+    const pull = ENTRYPOINT.indexOf('berth-config-sync claude pull');
     const link = ENTRYPOINT.indexOf('bootstrap/link-shared-skills.sh');
     const agents = ENTRYPOINT.indexOf('bootstrap/herdr-agents.sh');
     assert.ok(pull > 0 && agents > pull, 'integrations must be installed after the pull rewrites settings.json');

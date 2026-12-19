@@ -2,20 +2,31 @@
 'use strict';
 
 /**
- * Sync a curated subset of the Claude Code config between this machine and S3.
+ * Sync per-user state between this machine and S3, grouped by what it is:
+ *
+ *   berth-config-sync claude ...   the Claude Code config and login
+ *
+ * The group can also come from the name the file is called by, so these
+ * symlinks work (symlinks, not shell aliases: agents and scripts load none):
+ *
+ *   claude-config-sync pull   =  berth-config-sync claude pull
+ *
+ * ---- claude
+ *
+ * A curated subset of the Claude Code config.
  *
  * ~/.claude is ~80 MB, almost all of it per-machine runtime state (transcripts,
  * caches, shell snapshots). Only the portable identity/settings/extensions are
  * synced -- see ALLOWLIST below.
  *
- *   claude-config-sync pull     fetch + merge  (workspace entrypoint, dashboard boot)
- *   claude-config-sync push     strip + upload
- *   claude-config-sync status   local vs remote divergence
+ *   berth-config-sync claude pull     fetch + merge  (workspace entrypoint, dashboard boot)
+ *   berth-config-sync claude push     strip + upload
+ *   berth-config-sync claude status   local vs remote divergence
  *
  * The OAuth token is deliberately NOT part of that bundle -- see the token
  * section below:
  *
- *   claude-config-sync token pull|push|status
+ *   berth-config-sync claude token pull|push|status
  *
  * Exit codes: 0 ok, 1 error, 2 usage, 3 stale (remote moved since your last pull),
  * 4 push forbidden by CONFIG_PUSH_POLICY.
@@ -625,14 +636,14 @@ function pullLegacyCredentials(manifest) {
     if (!isFresher(oauth.expiresAt, local?.expiresAt)) return false;
 
     writeCredentials(doc);
-    log(`pulled the legacy bundled credentials; run 'claude-config-sync token push'`
+    log(`pulled the legacy bundled credentials; run 'berth-config-sync claude token push'`
         + ' to migrate them to the auth object');
     return true;
 }
 
 /**
  * Merge the separately-stored token back into ~/.claude at pull time, so a
- * workspace bootstrap stays a single `claude-config-sync pull`.
+ * workspace bootstrap stays a single `berth-config-sync claude pull`.
  *
  * Warns rather than throws: a token problem must not turn an otherwise good
  * config pull into a failed bootstrap, and a workspace that cannot log in is
@@ -760,7 +771,7 @@ function push({ force = false } = {}) {
     if (!force && remote && remoteVersion > seenVersion) {
         const err = new Error(
             `remote config changed since your last pull (remote v${remoteVersion} > ` +
-            `local v${seenVersion}) -- run 'claude-config-sync pull' first, or push --force`);
+            `local v${seenVersion}) -- run 'berth-config-sync claude pull' first, or push --force`);
         err.exitCode = 3;
         throw err;
     }
@@ -887,8 +898,35 @@ function status() {
 
 // ----------------------------------------------------------------------- cli
 
+/** Names the CLI is linked under, and the group each one stands for. */
+const LINK_GROUPS = { 'claude-config-sync': 'claude' };
+
+/** The group and its arguments, from the name we were called by or argv. */
+function resolveGroup(invokedAs, args) {
+    const linked = LINK_GROUPS[path.basename(invokedAs || '')];
+    if (linked) return { group: linked, argv: args };
+    return { group: args[0], argv: args.slice(1) };
+}
+
+const CLAUDE_USAGE = [
+    'berth-config-sync claude <pull|push|status> [--json] [--force] [--no-token]',
+    'berth-config-sync claude token <pull|push|status> [--json] [--force]',
+];
+
+function printUsage(lines, print = console.log) {
+    lines.forEach((l, i) => print(`${i ? '      ' : 'usage:'} ${l}`));
+}
+
 function main() {
-    const argv = process.argv.slice(2);
+    const { group, argv } = resolveGroup(process.argv[1], process.argv.slice(2));
+    if (group === 'claude') return claudeMain(argv);
+    const help = ['-h', '--help', 'help'].includes(group);
+    if (group && !help) console.error(`unknown group: ${group}`);
+    printUsage(CLAUDE_USAGE, help ? console.log : console.error);
+    process.exit(help ? 0 : 2);
+}
+
+function claudeMain(argv) {
     const cmd = argv[0];
     jsonMode = argv.includes('--json');
     const force = argv.includes('--force');
@@ -896,8 +934,7 @@ function main() {
     const sub = argv[1];
 
     if (!cmd || ['-h', '--help', 'help'].includes(cmd)) {
-        console.log('usage: claude-config-sync <pull|push|status> [--json] [--force] [--no-token]');
-        console.log('       claude-config-sync token <pull|push|status> [--json] [--force]');
+        printUsage(CLAUDE_USAGE);
         process.exit(cmd ? 0 : 2);
     }
 
@@ -921,7 +958,7 @@ function main() {
             else if (sub === 'push') result = tokenPush({ force });
             else if (sub === 'status') result = tokenStatus();
             else {
-                console.error(`usage: claude-config-sync token <pull|push|status>`);
+                printUsage(CLAUDE_USAGE.slice(1), console.error);
                 process.exit(2);
             }
         } else { console.error(`unknown command: ${cmd}`); process.exit(2); }
@@ -965,6 +1002,7 @@ function main() {
 if (require.main === module) main();
 
 module.exports = {
+    resolveGroup,
     stripClaudeJson, mergeClaudeJson, stripSettings, mergeSettings,
     publishedSettingsText, pulledSettingsText, isConfigured, rcloneConfigBody, isMissing,
     isFresher, parseTokenObject, authPath, localCredentials, writeCredentials,

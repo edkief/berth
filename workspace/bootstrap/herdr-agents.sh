@@ -8,7 +8,7 @@ set -uo pipefail
 # Integrations: a hook (Claude, Codex) or extension (pi) that gives herdr each
 # agent's session identity, so a restarted server can resume it; pi's also
 # reports its state. The Claude entries are machine-local --
-# claude-config-sync never pushes them.
+# berth-config-sync never pushes them.
 for agent in claude codex pi; do
     herdr integration install "$agent" >/dev/null \
         || echo "[entrypoint] WARN: herdr $agent integration not installed" >&2
@@ -18,7 +18,7 @@ done
 # Code's SendMessage reaches only other Claude sessions; this reaches any agent
 # in a pane. One copy in Claude's directory, which Codex's and pi's link to
 # (link-shared-skills.sh), taken from the installed binary so the two never
-# drift. Machine-local too: claude-config-sync leaves it out of the bundle.
+# drift. Machine-local too: berth-config-sync leaves it out of the bundle.
 # Written aside and moved, so a failure keeps the previous copy.
 skill="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/skills/herdr/SKILL.md"
 tmp="$skill.tmp"

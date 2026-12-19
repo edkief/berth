@@ -4,7 +4,7 @@ version: 1
 storage: disk
 
 defaults:
-  # Both images COPY shared/claude-config-sync/, so neither can use its own
+  # Both images COPY shared/berth-config-sync/, so neither can use its own
   # subdirectory as the build context -- it has to be the repo root. The
   # Dockerfiles therefore reference sources as dashboard/... and workspace/...,
   # and .dockerignore keeps the context small.

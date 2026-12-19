@@ -22,7 +22,7 @@ function parseEnvFile(file) {
 }
 
 // Variables the dashboard reads outside config.js, or indirectly via
-// claude-config-sync, which it shells out to.
+// berth-config-sync, which it shells out to.
 const EXTRA_READS = [
     'CONFIG_TTY_PORT',
     'S3_ENDPOINT', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_BUCKET',

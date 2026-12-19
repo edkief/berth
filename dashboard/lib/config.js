@@ -154,7 +154,7 @@ module.exports = {
     },
 
     // Resource profiles share the dashboard's existing config PVC. The store
-    // is a separate file because claude-config-sync owns the rest of this tree.
+    // is a separate file because berth-config-sync owns the rest of this tree.
     resourceProfilesPath: env('RESOURCE_PROFILES_PATH',
         `${process.env.HOME || '/home/node'}/.claude/.dashboard/resource-profiles.json`),
 
