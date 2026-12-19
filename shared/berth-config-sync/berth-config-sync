@@ -5,11 +5,13 @@
  * Sync per-user state between this machine and S3, grouped by what it is:
  *
  *   berth-config-sync claude ...   the Claude Code config and login
+ *   berth-config-sync git ...      the user's own git credentials (opt-in)
  *
  * The group can also come from the name the file is called by, so these
  * symlinks work (symlinks, not shell aliases: agents and scripts load none):
  *
  *   claude-config-sync pull   =  berth-config-sync claude pull
+ *   berth-git setup           =  berth-config-sync git setup
  *
  * ---- claude
  *
@@ -28,7 +30,15 @@
  *
  *   berth-config-sync claude token pull|push|status
  *
- * Exit codes: 0 ok, 1 error, 2 usage, 3 stale (remote moved since your last pull),
+ * ---- git
+ *
+ *   berth-config-sync git setup    guided: GitHub login, identity, SSH key, push
+ *   berth-config-sync git pull     adopt the stored ones (editor entrypoint)
+ *   berth-config-sync git push     publish local changes
+ *   berth-config-sync git status   what is set and synced, never a value
+ *
+ * Exit codes: 0 ok, 1 error, 2 usage, 3 stale (remote moved since your last pull,
+ * or a git pull that would replace unpushed local changes),
  * 4 push forbidden by CONFIG_PUSH_POLICY.
  */
 
@@ -36,7 +46,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 
 const HOME = process.env.HOME || os.homedir();
 const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(HOME, '.claude');
@@ -111,6 +121,9 @@ const STRIP_PATTERNS = [
 function log(...args) { if (!jsonMode) console.error(...args); }
 
 let jsonMode = false;
+
+const NOT_CONFIGURED =
+    'S3 is not configured (set S3_ENDPOINT, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY)';
 
 // --------------------------------------------------------------------- rclone
 
@@ -902,10 +915,380 @@ function status() {
     };
 }
 
+// --------------------------------------------------------------- git: the login
+
+/**
+ * The git credentials an editor's user set up themselves (GIT_SYNC_ENABLE):
+ * the gh login, ~/.ssh and ~/.gitconfig, as one object beside the token's.
+ *
+ * The files live on the volume under GIT_DIR and the entrypoint links the home
+ * paths to them, so this reads and writes GIT_DIR only. Nothing decides here
+ * which side is "fresher", as the token's expiry does: these files change
+ * because a person changed them. So neither side is ever overwritten without
+ * being asked: a hash of what was last synced tells local edits apart from a
+ * remote that moved.
+ *
+ * Contents never reach a log, an error or `status`. That includes JSON.parse
+ * errors, which quote the text they choked on.
+ */
+const GIT_KEY = process.env.GIT_S3_KEY || 'auth/git.json';
+const GIT_DIR = process.env.GIT_SYNC_DIR || '/workspace/_home/git';
+const GIT_STATE_FILE = path.join(GIT_DIR, 'sync-state.json');
+const KNOWN_HOSTS = 'ssh/known_hosts';
+// Written by bootstrap/sshd.sh or ssh itself; berth-env holds the pod's tokens.
+const SSH_SKIP = new Set(['authorized_keys', 'authorized_keys.tmp', 'sshd_config',
+    'berth-env', 'known_hosts.old']);
+// rclone's output is read into a 1 MiB buffer; refuse to publish an object
+// that could not be read back.
+const GIT_MAX_BYTES = 512 * 1024;
+
+const gitPath = () => `${REMOTE}:${AUTH_BUCKET}/${GIT_KEY}`;
+
+function fail(message, exitCode = 1) {
+    return Object.assign(new Error(message), { exitCode });
+}
+
+/** Editor mode with the flag on: anywhere else ~/.ssh holds a shared key. */
+function gitSyncEnabled() {
+    return process.env.WORKSPACE_MODE === 'editor'
+        && ['1', 'true', 'yes', 'on'].includes(process.env.GIT_SYNC_ENABLE || '');
+}
+
+/** The only paths read from, or written to, GIT_DIR. Also guards a pull. */
+function isGitEntry(name) {
+    if (['gitconfig', 'gh/hosts.yml', 'gh/config.yml'].includes(name)) return true;
+    const m = /^ssh\/([^/\0]+)$/.exec(name);
+    return Boolean(m) && !['.', '..'].includes(m[1]) && !SSH_SKIP.has(m[1]);
+}
+
+/** Entry name -> Buffer, for every non-empty regular file that is synced. */
+function collectGit() {
+    let ssh = [];
+    try { ssh = fs.readdirSync(path.join(GIT_DIR, 'ssh')).map((f) => `ssh/${f}`); } catch { /* none */ }
+    const out = {};
+    for (const name of ['gitconfig', 'gh/hosts.yml', 'gh/config.yml', ...ssh.sort()]) {
+        if (!isGitEntry(name)) continue;
+        const file = path.join(GIT_DIR, name);
+        const st = fs.lstatSync(file, { throwIfNoEntry: false });
+        if (st && st.isFile() && st.size > 0) out[name] = fs.readFileSync(file);
+    }
+    return out;
+}
+
+/**
+ * What "changed" means. known_hosts is left out: ssh appends to it on every
+ * new host, which is not an edit worth refusing a pull over.
+ */
+function gitHash(files) {
+    const h = crypto.createHash('sha256');
+    for (const name of Object.keys(files).sort()) {
+        if (name === KNOWN_HOSTS) continue;
+        h.update(`${name}\0${files[name].length}\0`).update(files[name]);
+    }
+    return h.digest('hex');
+}
+
+const hasGitEdits = (files) => Object.keys(files).some((n) => n !== KNOWN_HOSTS);
+
+function mergeKnownHosts(local, remote) {
+    const lines = [local, remote].flatMap((b) => (b ? b.toString('utf8').split('\n') : []));
+    return Buffer.from([...new Set(lines.filter((l) => l.trim()))].map((l) => `${l}\n`).join(''));
+}
+
+/** null when absent; see fetchRemoteToken() for `tolerateInvalid`. */
+function fetchRemoteGit({ tolerateInvalid = false } = {}) {
+    const out = catMaybe(gitPath());
+    if (out === null) return null;
+    const doc = parseOr(out, null);
+    const entries = doc && doc.files;
+    const valid = entries && typeof entries === 'object'
+        && Object.entries(entries).every(([n, v]) => isGitEntry(n) && typeof v === 'string');
+    const generation = Number(doc && doc.generation) || 0;
+    if (!valid) {
+        if (!tolerateInvalid) throw fail(`${gitPath()} is not a git credentials object`);
+        log(`WARN: ${gitPath()} is not a git credentials object; replacing it`);
+        return { invalid: true, generation, files: {} };
+    }
+    const files = {};
+    for (const [n, v] of Object.entries(entries)) files[n] = Buffer.from(v, 'base64');
+    return { generation, updatedAt: doc.updatedAt || null, updatedBy: doc.updatedBy || null, files };
+}
+
+function recordGitState(generation, hash) {
+    writeJsonAtomic(GIT_STATE_FILE, { generation, hash, syncedAt: new Date().toISOString() }, 0o600);
+}
+
+function writeGitEntry(name, body) {
+    const file = path.join(GIT_DIR, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    writeThroughAtomic(file, body, 0o600);
+}
+
+function backupGit(files) {
+    const dir = path.join(GIT_DIR, `backup-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+    for (const [name, body] of Object.entries(files)) {
+        const file = path.join(dir, name);
+        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(file, body, { mode: 0o600 });
+    }
+    log(`kept the replaced local files in ${dir}`);
+    return dir;
+}
+
+function gitPull({ force = false } = {}) {
+    const remote = fetchRemoteGit();
+    if (!remote) return { adopted: false, reason: 'no remote git credentials' };
+
+    const state = readJson(GIT_STATE_FILE, {});
+    const local = collectGit();
+    const hash = gitHash(remote.files);
+    const same = gitHash(local) === hash;
+    const edited = !same && hasGitEdits(local) && gitHash(local) !== state.hash;
+
+    // `adopting` marks a pull that died halfway: what is here is a mix this
+    // command made, not an edit, so finish the job (with a backup all the same).
+    if (edited && !force && !state.adopting) {
+        throw fail('local git credentials have changes that were not pushed'
+            + (remote.generation > (state.generation || 0) ? ', and the remote changed too' : '')
+            + "; kept the local ones -- run 'berth-config-sync git push' to publish them, or"
+            + " 'git pull --force' to replace them", 3);
+    }
+
+    let backup = null;
+    if (!same) {
+        if (edited) backup = backupGit(local);
+        writeJsonAtomic(GIT_STATE_FILE, { ...state, adopting: true }, 0o600);
+        for (const name of Object.keys(local)) {
+            if (name !== KNOWN_HOSTS && !remote.files[name]) fs.unlinkSync(path.join(GIT_DIR, name));
+        }
+        for (const [name, body] of Object.entries(remote.files)) {
+            if (name !== KNOWN_HOSTS) writeGitEntry(name, body);
+        }
+    }
+    if (remote.files[KNOWN_HOSTS]) {
+        writeGitEntry(KNOWN_HOSTS, mergeKnownHosts(local[KNOWN_HOSTS], remote.files[KNOWN_HOSTS]));
+    }
+    recordGitState(remote.generation, hash);
+    if (same) return { adopted: false, reason: 'already up to date', generation: remote.generation };
+    log(`adopted git credentials generation ${remote.generation}`);
+    return { adopted: true, generation: remote.generation, ...(backup ? { backup } : {}) };
+}
+
+function gitPush({ force = false } = {}) {
+    const files = collectGit();
+    if (!hasGitEdits(files)) throw fail(`no git credentials in ${GIT_DIR} to push`);
+    const size = Object.values(files).reduce((n, b) => n + b.length, 0);
+    if (size > GIT_MAX_BYTES) {
+        throw fail(`${size} bytes of git credentials is over the ${GIT_MAX_BYTES} limit;`
+            + ' is there something other than keys in ~/.ssh?');
+    }
+
+    const remote = fetchRemoteGit({ tolerateInvalid: true });
+    const state = readJson(GIT_STATE_FILE, {});
+    const hash = gitHash(files);
+    if (remote && !remote.invalid && gitHash(remote.files) === hash) {
+        const hosts = (f) => (f[KNOWN_HOSTS] || '').toString();
+        if (hosts(files) === hosts(remote.files)) {
+            recordGitState(remote.generation, hash);
+            return { pushed: false, reason: 'already up to date', generation: remote.generation };
+        }
+    } else if (!force && remote && !remote.invalid && remote.generation > (state.generation || 0)) {
+        throw fail(`remote git credentials changed since your last sync (remote ${remote.generation} >`
+            + ` local ${state.generation || 0}) -- 'berth-config-sync git pull --force' takes them`
+            + ' (keeping a backup of yours), or push --force replaces them', 3);
+    }
+
+    // The same compare-and-swap on a counter as tokenPush(), and its window.
+    const generation = Math.max(remote ? remote.generation : 0, state.generation || 0) + 1;
+    const tmp = path.join(os.tmpdir(), `git.${process.pid}.json`);
+    try {
+        writeJsonAtomic(tmp, {
+            generation,
+            updatedAt: new Date().toISOString(),
+            updatedBy: process.env.POD_NAME || os.hostname(),
+            files: Object.fromEntries(Object.entries(files).map(([n, b]) => [n, b.toString('base64')])),
+        }, 0o600);
+        rclone(['copyto', tmp, gitPath()]);
+    } finally {
+        try { fs.unlinkSync(tmp); } catch { /* gone */ }
+    }
+    recordGitState(generation, hash);
+    log(`published git credentials generation ${generation}`);
+    return { pushed: true, generation, files: Object.keys(files) };
+}
+
+/** A value from the synced gitconfig, or ''. */
+function gitConfigGet(key) {
+    try {
+        return execFileSync('git', ['config', '--file', path.join(GIT_DIR, 'gitconfig'), key],
+            { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    } catch { return ''; }
+}
+
+/** What is there and whether it is synced. Never a value. */
+function gitStatus() {
+    let remote = null;
+    let remoteError = null;
+    if (isConfigured()) {
+        try { remote = fetchRemoteGit(); } catch (err) { remoteError = err.message; }
+    }
+    const local = collectGit();
+    const state = readJson(GIT_STATE_FILE, {});
+    const any = hasGitEdits(local);
+    const hash = gitHash(local);
+    return {
+        enabled: gitSyncEnabled(),
+        configured: isConfigured(),
+        remoteError,
+        remotePath: gitPath(),
+        remoteGeneration: remote ? remote.generation : 0,
+        remoteUpdatedAt: remote ? remote.updatedAt : null,
+        remoteUpdatedBy: remote ? remote.updatedBy : null,
+        syncedGeneration: state.generation || 0,
+        syncedAt: state.syncedAt || null,
+        githubLogin: /^\s*oauth_token:\s*\S/m.test(String(local['gh/hosts.yml'] || '')),
+        nameSet: Boolean(gitConfigGet('user.name')),
+        emailSet: Boolean(gitConfigGet('user.email')),
+        sshFiles: Object.keys(local).filter((n) => n.startsWith('ssh/')).map((n) => n.slice(4)),
+        unpushed: any && hash !== state.hash && !(remote && gitHash(remote.files) === hash),
+        behind: Boolean(remote && remote.generation > (state.generation || 0)),
+    };
+}
+
+function ask(question, fallback = '') {
+    const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
+    return new Promise((resolve, reject) => {
+        // Ctrl-D or Ctrl-C closes without an answer: stop, with nothing pushed.
+        rl.on('close', () => reject(fail('setup cancelled; nothing was pushed')));
+        rl.question(`${question}${fallback ? ` [${fallback}]` : ''}: `, (answer) => {
+            resolve(answer.trim() || fallback);
+            rl.close();
+        });
+    });
+}
+
+const askYes = async (question, fallback) => /^y/i.test(await ask(`${question} (y/n)`, fallback));
+
+/** The guided step: GitHub login, identity, optional SSH key, then push. */
+async function gitSetup() {
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+        throw fail("'git setup' asks questions: run it in a terminal");
+    }
+    // Start from what is stored, so this does not end in a refused push.
+    // Edits of one's own are fine, unless the remote moved as well.
+    try {
+        gitPull();
+    } catch (err) {
+        if (err.exitCode !== 3 || gitStatus().behind) throw err;
+    }
+    for (const dir of ['gh', 'ssh']) fs.mkdirSync(path.join(GIT_DIR, dir), { recursive: true, mode: 0o700 });
+
+    // A token in the environment would win over, and block, a stored login.
+    const env = { ...process.env, GH_CONFIG_DIR: path.join(GIT_DIR, 'gh') };
+    delete env.GH_TOKEN;
+    delete env.GITHUB_TOKEN;
+    const ghUser = () => {
+        try {
+            return JSON.parse(execFileSync('gh', ['api', 'user'],
+                { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+        } catch { return null; }
+    };
+
+    let user = ghUser();
+    const login = user
+        ? await askYes(`Signed in to GitHub as ${user.login}. Sign in again?`, 'n')
+        : await askYes('Sign in to GitHub?', 'y');
+    if (login) {
+        // gh asks for the browser code or the token itself; we never see it.
+        // --insecure-storage: there is no keyring, and this file is the point.
+        const r = spawnSync('gh', ['auth', 'login', '--hostname', 'github.com',
+            '--git-protocol', 'https', '--insecure-storage'], { env, stdio: 'inherit' });
+        if (r.status !== 0) throw fail('GitHub login did not complete; nothing was pushed');
+        user = ghUser();
+    }
+
+    const gitconfig = path.join(GIT_DIR, 'gitconfig');
+    const set = (key, value) => execFileSync('git', ['config', '--file', gitconfig, key, value]);
+    let name = '';
+    while (!name) name = await ask('Name on your commits', gitConfigGet('user.name') || user?.name || user?.login);
+    let email = '';
+    while (!/^\S+@\S+$/.test(email)) {
+        email = await ask('Email on your commits', gitConfigGet('user.email')
+            || (user ? `${user.id}+${user.login}@users.noreply.github.com` : ''));
+    }
+    set('user.name', name);
+    set('user.email', email);
+
+    const keys = Object.keys(collectGit()).filter((n) => /^ssh\/id_[^.]+$/.test(n));
+    if (keys.length) {
+        console.log(`SSH key: keeping ~/.${keys.join(', ~/.')}`);
+    } else if (await askYes('Create an SSH key? GitHub over HTTPS does not need one', 'n')) {
+        const key = path.join(GIT_DIR, 'ssh', 'id_ed25519');
+        execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', email, '-f', key]);
+        console.log('Add this public key at https://github.com/settings/ssh/new :\n\n'
+            + fs.readFileSync(`${key}.pub`, 'utf8'));
+    }
+    return gitPush();
+}
+
+const GIT_USAGE = [
+    'berth-config-sync git setup',
+    'berth-config-sync git <pull|push> [--json] [--force]',
+    'berth-config-sync git status [--json]',
+];
+
+function printGitStatus(s) {
+    const yes = (v) => (v ? 'set' : 'not set');
+    console.log(`remote object  : ${s.remotePath}`);
+    console.log(`remote gen     : ${s.remoteGeneration}`
+        + (s.remoteUpdatedAt ? `  (${s.remoteUpdatedAt} by ${s.remoteUpdatedBy})` : ''));
+    console.log(`synced gen     : ${s.syncedGeneration}${s.syncedAt ? `  at ${s.syncedAt}` : ''}`);
+    console.log(`GitHub login   : ${yes(s.githubLogin)}`);
+    console.log(`name / email   : ${yes(s.nameSet)} / ${yes(s.emailSet)}`);
+    console.log(`~/.ssh         : ${s.sshFiles.join(', ') || 'empty'}`);
+    if (!s.enabled) console.log('git sync       : off (needs GIT_SYNC_ENABLE=1 in editor mode)');
+    if (!s.configured) console.log('S3             : not configured');
+    if (s.remoteError) console.log(`remote error   : ${s.remoteError}`);
+    if (s.unpushed) console.log('state          : local changes -- run `git push`');
+    if (s.behind) console.log('state          : behind -- run `git pull`');
+}
+
+async function gitMain(argv) {
+    const cmd = argv[0];
+    const force = argv.includes('--force');
+    jsonMode = argv.includes('--json');
+    process.umask(0o077);
+    if (!['setup', 'pull', 'push', 'status'].includes(cmd)) {
+        const help = ['-h', '--help', 'help'].includes(cmd);
+        if (cmd && !help) console.error(`unknown command: ${cmd}`);
+        printUsage(GIT_USAGE, help ? console.log : console.error);
+        process.exit(help ? 0 : 2);
+    }
+    try {
+        if (cmd !== 'status') {
+            if (!gitSyncEnabled()) throw fail('git sync is off: it needs GIT_SYNC_ENABLE=1 in editor mode');
+            if (!isConfigured()) throw fail(NOT_CONFIGURED);
+        }
+        let result;
+        if (cmd === 'setup') result = await gitSetup();
+        else if (cmd === 'pull') result = gitPull({ force });
+        else if (cmd === 'push') result = gitPush({ force });
+        else result = gitStatus();
+
+        if (jsonMode) console.log(JSON.stringify(result, null, 2));
+        else if (cmd === 'status') printGitStatus(result);
+        else if (result.reason) log(result.reason);
+    } catch (err) {
+        if (jsonMode) console.log(JSON.stringify({ error: err.message }, null, 2));
+        else console.error(`error: ${err.message}`);
+        process.exit(err.exitCode || 1);
+    }
+}
+
 // ----------------------------------------------------------------------- cli
 
 /** Names the CLI is linked under, and the group each one stands for. */
-const LINK_GROUPS = { 'claude-config-sync': 'claude' };
+const LINK_GROUPS = { 'claude-config-sync': 'claude', 'berth-git': 'git' };
 
 /** The group and its arguments, from the name we were called by or argv. */
 function resolveGroup(invokedAs, args) {
@@ -926,9 +1309,10 @@ function printUsage(lines, print = console.log) {
 function main() {
     const { group, argv } = resolveGroup(process.argv[1], process.argv.slice(2));
     if (group === 'claude') return claudeMain(argv);
+    if (group === 'git') return gitMain(argv);
     const help = ['-h', '--help', 'help'].includes(group);
     if (group && !help) console.error(`unknown group: ${group}`);
-    printUsage(CLAUDE_USAGE, help ? console.log : console.error);
+    printUsage([...CLAUDE_USAGE, ...GIT_USAGE], help ? console.log : console.error);
     process.exit(help ? 0 : 2);
 }
 
@@ -948,7 +1332,7 @@ function claudeMain(argv) {
     // it must work with no S3 configuration at all. Same for `token status`.
     const isStatus = cmd === 'status' || (cmd === 'token' && sub === 'status');
     if (!isConfigured() && !isStatus) {
-        const msg = 'S3 is not configured (set S3_ENDPOINT, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY)';
+        const msg = NOT_CONFIGURED;
         if (jsonMode) console.log(JSON.stringify({ error: msg }, null, 2));
         else console.error(`error: ${msg}`);
         process.exit(1);
