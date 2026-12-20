@@ -50,9 +50,9 @@ test('each level is one ServiceAccount in the dashboard namespace, with exactly 
         (roles[b.subjects[0].name] ||= []).push(b.roleRef.name);
     }
     assert.deepStrictEqual(roles, {
-        'berth-kube-view': ['view'],
-        'berth-kube-exec': ['view', 'berth-kube-ops', 'berth-kube-exec'],
-        'berth-kube-ops': ['view', 'berth-kube-ops'],
+        'berth-kube-view': ['view', 'berth-kube-view-crds'],
+        'berth-kube-exec': ['berth-kube-view-crds', 'view', 'berth-kube-ops', 'berth-kube-exec'],
+        'berth-kube-ops': ['berth-kube-view-crds', 'view', 'berth-kube-ops'],
         'berth-kube-admin': ['cluster-admin'],
     });
 });
@@ -60,6 +60,8 @@ test('each level is one ServiceAccount in the dashboard namespace, with exactly 
 test('exec and ops add only what they are named for', () => {
     const rules = Object.fromEntries(load('kube-access.yaml').filter((d) => d.kind === 'ClusterRole')
         .map((r) => [r.metadata.name, r.rules]));
+    // The read-only one has its own test, below.
+    delete rules['berth-kube-view-crds'];
     // Exact lists: anything that creates a workload, or touches Secrets, RBAC
     // or ServiceAccount tokens, is a way to cluster-admin. So is patching one,
     // which the berth-kube-restart-only policy narrows (next test).
@@ -75,6 +77,34 @@ test('exec and ops add only what they are named for', () => {
             { apiGroups: ['apps'], resources: ['deployments', 'statefulsets', 'daemonsets'], verbs: ['patch'] },
         ],
     });
+});
+
+test('view reads custom resources by name, and none made to hold a credential', () => {
+    const role = load('kube-access.yaml')
+        .find((d) => d.kind === 'ClusterRole' && d.metadata.name === 'berth-kube-view-crds');
+    assert.ok(!role.metadata.labels, 'not aggregated into the built-in view role');
+    const granted = new Set();
+    for (const r of role.rules) {
+        assert.deepEqual(r.verbs, ['get', 'list', 'watch']);
+        for (const g of r.apiGroups) {
+            // Custom resource groups only: '' has Secrets, '*' has everything.
+            assert.match(g, /^[a-z0-9-]+(\.[a-z0-9-]+)+$/);
+            assert.notStrictEqual(g, 'rbac.authorization.k8s.io');
+            for (const res of r.resources) {
+                assert.match(res, /^[a-z0-9]+$/, 'no wildcard, no subresource');
+                granted.add(`${res}.${g}`);
+            }
+        }
+    }
+    for (const kind of [
+        'middlewares.traefik.io', 'middlewaretcps.traefik.io', 'bgppeers.metallb.io',
+        'exposedsecretreports.aquasecurity.github.io', 'backingimages.longhorn.io',
+        'backingimagedatasources.longhorn.io', 'backupbackingimages.longhorn.io',
+        'tektonchains.operator.tekton.dev', 'tektoninstallersets.operator.tekton.dev',
+    ]) assert.ok(!granted.has(kind), kind);
+    for (const group of ['helm.cattle.io', 'authz.io']) {
+        assert.ok(![...granted].some((k) => k.endsWith(`.${group}`)), group);
+    }
 });
 
 test('whoever may patch a workload is held to rollout restart', () => {

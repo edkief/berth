@@ -832,7 +832,7 @@ berth-kube exec --ttl 15m --reason "check the pgpass file in pgadmin"
 
   | level | ServiceAccount | intent | grants |
   |---|---|---|---|
-  | `view` | `berth-kube-view` | `berth-kube-read` | the `view` ClusterRole, cluster-wide: no Secrets |
+  | `view` | `berth-kube-view` | `berth-kube-read` | the `view` ClusterRole, cluster-wide: no Secrets; and the custom resources in `berth-kube-view-crds` |
   | `ops` | `berth-kube-ops` | `berth-kube-ops` | `view` + delete/evict pods, delete Jobs, scale and `rollout restart` workloads |
   | `exec` | `berth-kube-exec` | `berth-kube-exec` | `ops` + exec, attach, port-forward, except in protected namespaces |
   | `admin` | `berth-kube-admin` | `berth-kube-admin` | `cluster-admin` |
@@ -845,6 +845,14 @@ berth-kube exec --ttl 15m --reason "check the pgpass file in pgadmin"
   those as aliases, and `normalizeAccess()` accepts them from workspaces still
   on an older image. The levels are named in `LEVELS` (`lib/kubeAccess.js`)
   and `ACCESS` (`workspace/kube-access.js`); a test holds them equal.
+- **`view` reads custom resources by name.** The built-in role has only those
+  whose operator aggregates into it, and RBAC can say neither "every CRD" nor
+  "all but" (`*` as the group includes Secrets). So `berth-kube-view-crds`
+  lists them, bound to `view`, `ops` and `exec`; a newly installed operator's
+  kinds are unreadable until added there. Kinds made to hold a credential stay
+  in `admin`, named in the manifest with the reason: Traefik Middlewares (one
+  holds the Ovis token), `helm.cattle.io`, `authz.io` and a few more. Read a
+  kind's schema before adding it.
 - **`exec` is only as small as its protected list.** Exec into a pod is that
   pod's rights: its mounted Secrets and its ServiceAccount token. Into the
   dashboard's, that is a `berth-kube-admin` token. So the API server refuses

@@ -6,7 +6,8 @@
 # What a workspace can do with an approved token is decided HERE, by the
 # bindings below -- the dashboard only picks which ServiceAccount to mint for.
 #
-#   berth-kube-view   -> view (cluster-wide; no Secrets)
+#   berth-kube-view   -> view (cluster-wide; no Secrets), and the custom resources
+#                        listed in the berth-kube-view-crds ClusterRole
 #   berth-kube-ops    -> view + delete/evict pods, delete Jobs, scale workloads,
 #                        and `kubectl rollout restart` (a patch the API server
 #                        holds to that one annotation, with the second policy)
@@ -72,6 +73,140 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: berth-kube-view
+    namespace: berth
+---
+# Custom resources, for view and so for ops and exec. The built-in `view` role
+# has only those whose operator aggregates into it, which most do not. Listed
+# one by one because RBAC can neither say "every CRD" nor "all but": `*` as the
+# group would include Secrets, and `*` within one would admit whatever kind an
+# upgrade adds. A group the cluster does not have is harmless.
+#
+# Before adding a kind, read its schema. Left out ON PURPOSE, because they are
+# made to hold a credential, or whole manifests that can:
+#   traefik.io middlewares, middlewaretcps   injected headers (the Ovis token)
+#   helm.cattle.io *                         inline chart values
+#   authz.io *                               password, key and token hashes; policy
+#   metallb.io bgppeers                      spec.password
+#   aquasecurity.github.io exposedsecretreports   the secrets it found
+#   longhorn.io backingimages, backingimagedatasources, backupbackingimages
+#                                            source URLs, which can be signed
+#   operator.tekton.dev tektonchains, tektoninstallersets   KMS token; manifests
+# Those need berth-kube admin.
+#
+# Its own role, not one labelled aggregate-to-view: that would widen `view` for
+# everybody else bound to it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: berth-kube-view-crds
+rules:
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: ["customresourcedefinitions"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["aquasecurity.github.io"]
+    resources: [
+      "clustercompliancereports", "clusterconfigauditreports",
+      "clusterinfraassessmentreports", "clusterrbacassessmentreports",
+      "clustersbomreports", "clustervulnerabilityreports", "configauditreports",
+      "infraassessmentreports", "rbacassessmentreports", "sbomreports",
+      "vulnerabilityreports",
+    ]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["argocd-image-updater.argoproj.io"]
+    resources: ["imageupdaters"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["applications", "applicationsets", "appprojects"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificaterequests", "certificates", "clusterissuers", "issuers"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["deuxfleurs.fr"]
+    resources: ["garagenodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: [
+      "backendtlspolicies", "gatewayclasses", "gateways", "grpcroutes", "httproutes",
+      "listenersets", "referencegrants", "tcproutes", "tlsroutes", "udproutes",
+    ]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["k3s.cattle.io"]
+    resources: ["addons"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["kmm.sigs.x-k8s.io"]
+    resources: ["modules", "nodemodulesconfigs", "preflightvalidations"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["longhorn.io"]
+    resources: [
+      "backingimagemanagers", "backups", "backuptargets", "backupvolumes",
+      "enginefrontends", "engineimages", "engines", "instancemanagers", "nodes",
+      "orphans", "recurringjobs", "replicas", "settings", "shardgroups", "shards",
+      "sharemanagers", "snapshots", "supportbundles", "systembackups", "systemrestores",
+      "volumeattachments", "volumes",
+    ]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["metallb.io"]
+    resources: [
+      "bfdprofiles", "bgpadvertisements", "communities", "ipaddresspools",
+      "l2advertisements", "servicebgpstatuses", "servicel2statuses",
+    ]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["nfd.k8s-sigs.io"]
+    resources: ["nodefeaturegroups", "nodefeaturerules", "nodefeatures"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["nvidia.com"]
+    resources: ["clusterpolicies", "nvidiadrivers"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["operator.tekton.dev"]
+    resources: ["tektondashboards", "tektonpipelines", "tektonpruners", "tektontriggers"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["traefik.io"]
+    resources: [
+      "ingressroutes", "ingressroutetcps", "ingressrouteudps", "serverstransports",
+      "serverstransporttcps", "tlsoptions", "tlsstores", "traefikservices",
+    ]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["upgrade.cattle.io"]
+    resources: ["plans"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: berth-kube-view-crds
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: berth-kube-view-crds
+subjects:
+  - kind: ServiceAccount
+    name: berth-kube-view
+    namespace: berth
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: berth-kube-ops-view-crds
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: berth-kube-view-crds
+subjects:
+  - kind: ServiceAccount
+    name: berth-kube-ops
+    namespace: berth
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: berth-kube-exec-view-crds
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: berth-kube-view-crds
+subjects:
+  - kind: ServiceAccount
+    name: berth-kube-exec
     namespace: berth
 ---
 # exec: what ops lacks to get inside a pod or reach its ports. `get` beside
