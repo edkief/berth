@@ -58,7 +58,7 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
 # code-server (browser VS Code), opt-in per dashboard via CODE_ENABLE. The
 # release tarball is self-contained (it bundles its own node), so it neither
 # depends on nor disturbs the nvm toolchain below. Pinned: bump deliberately.
-ARG CODE_SERVER_VERSION=4.150.0
+ARG CODE_SERVER_VERSION=4.151.0
 RUN curl -fsSL -o /tmp/code-server.tar.gz \
         "https://github.com/coder/code-server/releases/download/v${CODE_SERVER_VERSION}/code-server-${CODE_SERVER_VERSION}-linux-amd64.tar.gz" \
     && mkdir -p /opt/code-server \
