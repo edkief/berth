@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # berth-kube: ask for short-lived kubectl access from inside a workspace.
 #
-#   berth-kube view [options]  read-only: get, describe, logs, events (no Secrets)
+#   berth-kube view [options]  read-only: get, describe, logs, events, most custom
+#                              resources (no Secrets)
 #   berth-kube ops [options]   view + delete/evict pods, delete Jobs, scale
 #                              workloads, `kubectl rollout restart`; no other
 #                              change to a workload
