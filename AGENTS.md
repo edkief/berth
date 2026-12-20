@@ -93,6 +93,7 @@ which is the reason this design replaced the previous single-pod one.
 | `workspace/bootstrap/herdr-agents.sh` | At boot, herdr's integrations for Claude, Codex and pi, and its skill, so agents in its panes can reach each other |
 | `workspace/bootstrap/git-sync.sh` + `entrypoint.sh` `GIT_SYNC` | The editor's opt-in own git credentials: volume, system git config, host keys, boot pull |
 | `workspace/bootstrap/link-shared-skills.sh` | Links Codex's and pi's skills directories to the S3-backed `~/.claude/skills` |
+| `workspace/skills/` + `bootstrap/install-image-skills.sh` | Skills about the pod itself (scratch Postgres, `berth-config-sync`), shipped in the image and installed into `~/.claude/skills` every boot; machine-local |
 | `supervisord.conf` `[program:herdr-core]` + `entrypoint.sh` `HERDR_CORE_SERVER` | The editor's opt-in herdr-core (`hc`), what the herdr app attaches to over SSH |
 | `supervisord.conf` `[program:ovis]` + `bootstrap/ovis.sh` + `entrypoint.sh` `OVIS_SERVER` | The editor's opt-in Ovis, a browser/PWA frontend on its herdr server, served at `ovis.kieffer.me` |
 | `workspace/bootstrap/sshd.sh` + `ssh-session.sh` + `entrypoint.sh` `SSH_SERVER` | The editor's opt-in non-root sshd, and the forced command that lands a login in herdr |
@@ -1062,9 +1063,19 @@ file that is not in the bundle, so they are machine-local. `push` and `status`
 leave them out, and `pull` re-appends the local ones to what it fetched. A
 `settings.json` without one is published byte for byte.
 
-`skills/` has one exception too: `skills/herdr`, which the editor generates from
-its herdr binary (`MACHINE_LOCAL` in the CLI). `push` leaves it out; `pull`
-overlays, so it keeps the local copy.
+`skills/` has exceptions too, listed in `MACHINE_LOCAL` in the CLI: `skills/herdr`,
+which the editor generates from its herdr binary, and the **image skills**.
+`push` leaves them out; `pull` overlays, so it keeps the local copy. Their
+names are reserved.
+
+The image skills describe the pod, not the user, so they ship in the
+workspace image rather than in S3: `workspace/skills/<name>/` is copied to
+`/opt/berth/skills/` and `bootstrap/install-image-skills.sh` installs each into
+`~/.claude/skills` on every boot (all three modes), after the pull and before
+the Codex/pi links, replacing the previous copy. Today: `scratch-postgres` (the
+local server and its `postgres`/`postgres` login) and `berth-config-sync`
+(what is shared, ask before pushing, exit 3/4). A new one is a directory there
+plus a `MACHINE_LOCAL` entry; a test fails on drift.
 
 **The OAuth token is not in the bundle.** It rotates on its own every few
 hours, and inside a version-counted bundle every refresh bumps
@@ -1501,3 +1512,5 @@ Each workspace runs its own Postgres on `localhost:5432` (`postgres`/`postgres`)
 a fresh, empty cluster. Local socket: `psql -h /home/ubuntu/pgdata -U postgres`
 (trust auth) — `/var/run/postgresql` is owned by the distro `postgres` user and
 cannot be chowned in-container. Anything worth keeping belongs in the repo.
+Agents learn all this from the image's `scratch-postgres` skill (see *Claude
+config*).

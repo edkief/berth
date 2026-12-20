@@ -156,14 +156,14 @@ test('push publishes settings.json without the herdr hook, leaving the local fil
     assert.deepEqual(JSON.parse(fs.readFileSync(settings, 'utf8')), local);
 });
 
-test("push leaves herdr's machine-local skill out of the bundle, and only that", () => {
+test("push leaves the machine-local skills out of the bundle, and only those", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skillspush-'));
     const bin = path.join(dir, 'bin');
     const out = path.join(dir, 'out');
     const skills = path.join(dir, '.claude', 'skills');
     fs.mkdirSync(bin);
     fs.mkdirSync(out);
-    for (const skill of ['herdr', 'herdr-tips', 'berth-kube', 'group/herdr']) {
+    for (const skill of ['herdr', 'herdr-tips', 'berth-kube', 'group/herdr', 'scratch-postgres']) {
         fs.mkdirSync(path.join(skills, skill), { recursive: true });
         fs.writeFileSync(path.join(skills, skill, 'SKILL.md'), skill);
     }
@@ -185,6 +185,15 @@ test("push leaves herdr's machine-local skill out of the bundle, and only that",
         .split('\n').filter((n) => n.endsWith('SKILL.md')).sort();
     assert.deepEqual(names, ['./berth-kube/SKILL.md', './group/herdr/SKILL.md', './herdr-tips/SKILL.md']);
     assert.ok(fs.existsSync(path.join(skills, 'herdr', 'SKILL.md')), 'the local copy stays');
+});
+
+test('every skill the workspace image ships is machine-local', () => {
+    // Installed at boot from the image (install-image-skills.sh): a push must
+    // never publish one, or every pod's bundle would carry a stale copy.
+    const shipped = fs.readdirSync(path.join(__dirname, '..', '..', 'workspace', 'skills'))
+        .map((name) => `./${name}`);
+    assert.ok(shipped.length > 0);
+    for (const name of shipped) assert.ok(sync.MACHINE_LOCAL.skills.includes(name), name);
 });
 
 test('an atomic write follows a symlink instead of replacing it', () => {

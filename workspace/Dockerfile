@@ -261,6 +261,9 @@ USER ubuntu
 COPY --chown=ubuntu:ubuntu workspace/agent.js workspace/kube-access.js /home/ubuntu/agent/
 COPY --chown=ubuntu:ubuntu workspace/bootstrap/ /home/ubuntu/bootstrap/
 RUN chmod +x /home/ubuntu/bootstrap/*.sh
+# Skills about this pod (e.g. its scratch Postgres), installed into ~/.claude/skills
+# at boot by bootstrap/install-image-skills.sh. Root-owned: the image is the source.
+COPY --chown=root:root workspace/skills/ /opt/berth/skills/
 
 # Bootstrap state (stage markers, checkout path) -- uid-1000 owned, container
 # layer only, deliberately not on the PVC.

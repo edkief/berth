@@ -102,9 +102,11 @@ const DIRS = ['skills', 'plugins', 'agents', 'commands'];
  * Paths inside DIRS that belong to one machine and are never published. herdr's
  * own skill is written at boot from the installed binary, on the one pod that
  * runs herdr (bootstrap/herdr-agents.sh), so `herdr` is a reserved skill name.
- * Pull overlays, so the local copy survives it.
+ * So is every skill the workspace image ships (workspace/skills/, installed at
+ * boot by bootstrap/install-image-skills.sh); a test holds this list to that
+ * directory. Pull overlays, so the local copy survives it.
  */
-const MACHINE_LOCAL = { skills: ['./herdr'] };
+const MACHINE_LOCAL = { skills: ['./herdr', './scratch-postgres', './berth-config-sync'] };
 
 /** Additive-only paths, for CONFIG_PUSH_POLICY=additive. */
 const ADDITIVE = new Set(['skills', 'agents', 'commands']);
@@ -1620,5 +1622,5 @@ module.exports = {
     isFresher, parseTokenObject, authPath, localCredentials, writeCredentials,
     tokenPull, tokenPush, tokenStatus, fetchRemoteToken, writeJsonAtomic,
     STRIP_KEYS, STRIP_PATTERNS, ADDITIVE, FILES, LEGACY_CREDENTIALS_ENTRY,
-    CREDENTIALS_FILE, TOKEN_STATE_FILE,
+    CREDENTIALS_FILE, TOKEN_STATE_FILE, MACHINE_LOCAL,
 };
