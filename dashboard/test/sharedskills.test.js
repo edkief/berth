@@ -94,3 +94,45 @@ test("one agent's unusable skills path does not cost the other its link", () => 
         fs.rmSync(dirs.root, { recursive: true, force: true });
     }
 });
+
+const INSTALL = path.join(__dirname, '..', '..', 'workspace', 'bootstrap',
+                          'install-image-skills.sh');
+const IMAGE_SKILLS = path.join(__dirname, '..', '..', 'workspace', 'skills');
+
+test('installs the image skills over a stale copy, leaving synced ones alone', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'image-skills-'));
+    try {
+        const skills = path.join(root, 'claude', 'skills');
+        fs.mkdirSync(path.join(skills, 'scratch-postgres'), { recursive: true });
+        fs.writeFileSync(path.join(skills, 'scratch-postgres', 'SKILL.md'), 'stale');
+        fs.writeFileSync(path.join(skills, 'scratch-postgres', 'leftover.md'), 'old');
+        fs.mkdirSync(path.join(skills, 'synced'));
+        fs.writeFileSync(path.join(skills, 'synced', 'SKILL.md'), 'mine');
+        execFileSync('bash', [INSTALL], {
+            env: { ...process.env, HOME: root, CLAUDE_CONFIG_DIR: path.join(root, 'claude'),
+                   BERTH_IMAGE_SKILLS_DIR: IMAGE_SKILLS },
+        });
+        for (const name of fs.readdirSync(IMAGE_SKILLS)) {
+            assert.equal(fs.readFileSync(path.join(skills, name, 'SKILL.md'), 'utf8'),
+                         fs.readFileSync(path.join(IMAGE_SKILLS, name, 'SKILL.md'), 'utf8'));
+        }
+        assert.ok(!fs.existsSync(path.join(skills, 'scratch-postgres', 'leftover.md')));
+        assert.equal(fs.readFileSync(path.join(skills, 'synced', 'SKILL.md'), 'utf8'), 'mine');
+        assert.deepEqual(fs.readdirSync(skills).filter((n) => n.startsWith('.')), []);
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('installing image skills is a no-op without the image directory', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'image-skills-'));
+    try {
+        execFileSync('bash', [INSTALL], {
+            env: { ...process.env, HOME: root, CLAUDE_CONFIG_DIR: path.join(root, 'claude'),
+                   BERTH_IMAGE_SKILLS_DIR: path.join(root, 'absent') },
+        });
+        assert.ok(!fs.existsSync(path.join(root, 'claude')));
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});

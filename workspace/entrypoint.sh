@@ -277,6 +277,10 @@ if [ "$GIT_SYNC" = "true" ]; then
     /home/ubuntu/bootstrap/git-sync.sh
 fi
 
+# Skills that ship in the image (workspace/skills/), describing this pod: after
+# the pull so the image's copy wins, before the links so Codex and pi see them.
+/home/ubuntu/bootstrap/install-image-skills.sh
+
 # Skills are synced into Claude's native directory. Codex and pi have their own
 # discovery paths, so expose the same files there rather than maintaining a
 # second copy.
