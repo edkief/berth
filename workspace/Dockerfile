@@ -119,10 +119,10 @@ RUN curl -fsSL -o /usr/local/bin/kubectl \
 # Rust PTY host (OVIS_PTY_SIDECAR_BIN; without it terminals are mirrored).
 # Checksums are the release's ovis-server.SHA256SUMS. Pinned: bump all four
 # together. Root-owned, so Ovis's in-app updater cannot replace it.
-ARG OVIS_VERSION=0.5.17
-ARG OVIS_SERVER_SHA256=8b3f91cb13391a200d7ecc2b7fa16ad6d5d23f0c8cd01bd0201a7dbf971a1bbc
-ARG OVIS_DIST_SHA256=1fdde95d787baa15ff617e0a1aca2853d121f1becbdae61d0184151bc127e3a3
-ARG OVIS_PTY_SHA256=61ffb6bf0a21033cb85f2034cced72008f2d836ea986396f2e06dd7280fc82e8
+ARG OVIS_VERSION=0.5.18
+ARG OVIS_SERVER_SHA256=6644f9692548628d042d32ae3d434ff36b6a6f445d7ab68adfed2f1faee05535
+ARG OVIS_DIST_SHA256=4a81804217de6bd80339b9ddf855012fe3c6f3d0ec0acb8b8e98369882bf5bb2
+ARG OVIS_PTY_SHA256=0da025484b78d421a4353dfa2207c73ce8556f48935b082cb6b505a6e7edbe31
 RUN base="https://github.com/ovis-sh/ovis/releases/download/v${OVIS_VERSION}" \
     && mkdir -p /opt/ovis/dist \
     && curl -fsSL -o /opt/ovis/ovis-server "${base}/ovis-server-linux-x64" \
