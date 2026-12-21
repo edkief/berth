@@ -136,6 +136,7 @@ function buildWorkspacePodManifest({
                     // authz-proxy client, and gets a token only once approved.
                     ...(kubeAccess.enabled ? [{ name: 'KUBE_ACCESS_ENABLE', value: '1' }] : []),
                     { name: 'CLAUDE_CODE_VERSION', value: cfg.claudeCodeVersion },
+                    { name: 'CODEX_VERSION', value: cfg.codexVersion },
                     { name: 'PI_VERSION', value: cfg.piVersion },
                     ...(cfg.timezone ? [{ name: 'TZ', value: cfg.timezone }] : []),
                     { name: 'CONFIG_PUSH_POLICY', value: cfg.configPushPolicy },

@@ -56,6 +56,7 @@ test('dashboard/.env.example defaults match the code defaults', () => {
         WORKSPACE_IMAGE: cfg.workspaceImage,
         WORKSPACE_IMAGE_PULL_POLICY: cfg.imagePullPolicy,
         CLAUDE_CODE_VERSION: cfg.claudeCodeVersion,
+        CODEX_VERSION: cfg.codexVersion,
         PI_VERSION: cfg.piVersion,
         WORKSPACE_STORAGE_CLASS: cfg.storageClass,
         WORKSPACE_STORAGE_SIZE: cfg.storageSize,

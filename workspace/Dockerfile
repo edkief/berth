@@ -144,7 +144,9 @@ USER ubuntu
 
 # Keep the browser client and the app-server it drives reproducible. Put these
 # args immediately before their use so a version bump does not invalidate the
-# expensive OS, Gradle and ttyd layers above it.
+# expensive OS, Gradle and ttyd layers above it. CODEX_CLI_VERSION is only
+# the version an image starts with: entrypoint.sh updates codex at boot to
+# CODEX_VERSION (default latest), keeping this one if the registry fails.
 ARG CODEX_CLI_VERSION=0.177.1
 ARG CODEX_APP_VERSION=0.1.91
 # 0.1.87 was republished in place with the --base-path CLI contract. Consume
