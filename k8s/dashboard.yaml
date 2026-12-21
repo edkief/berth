@@ -184,6 +184,10 @@ spec:
               value: "/home/node/.claude/.dashboard/resource-profiles.json"
             - name: CLAUDE_CODE_VERSION
               value: "latest"
+            # An exact version holds workspaces there if a codex release
+            # breaks the Codex UI, which drives it as its app-server.
+            - name: CODEX_VERSION
+              value: "latest"
             # Ralph accepts only pi 1.x; "1" tracks the newest of it.
             - name: PI_VERSION
               value: "1"

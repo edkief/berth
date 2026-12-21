@@ -114,6 +114,8 @@ spec:
               value: "/workspace/_home/pi"
             - name: CLAUDE_CODE_VERSION
               value: "latest"
+            - name: CODEX_VERSION
+              value: "latest"
             - name: PI_VERSION
               value: "1"
             # Background herdr server for agents (attach with `herdr`); "0"

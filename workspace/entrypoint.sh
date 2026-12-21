@@ -347,6 +347,35 @@ if command -v npm >/dev/null 2>&1; then
     fi
 fi
 
+# -------------------------------------------------------------------- codex
+# CODEX_VERSION is an npm version, range or tag, default `latest`. codexapp
+# (pinned in the image) spawns this `codex` as its app-server, so this runs
+# before supervisord. Resolved first, and installed only when it differs: the
+# platform binary is large. No install scripts. A registry that fails or hangs
+# only warns and keeps the image's codex.
+CODEX_VERSION="${CODEX_VERSION:-latest}"
+codex_version() {
+    node -p "require('$(npm root -g)/@openai/codex/package.json').version" 2>/dev/null
+}
+if command -v npm >/dev/null 2>&1; then
+    CURRENT_VERSION="$(codex_version || true)"
+    if [[ "$CODEX_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+].*)?$ ]]; then
+        CODEX_TARGET="$CODEX_VERSION"
+    else
+        CODEX_TARGET="$(timeout 30 npm view "@openai/codex@${CODEX_VERSION}" version 2>/dev/null \
+            | tail -1 | sed -E "s/^.*'(.*)'$/\\1/" || true)"
+    fi
+    if [ -z "$CODEX_TARGET" ]; then
+        echo "[entrypoint] WARN: could not resolve @openai/codex@${CODEX_VERSION}; keeping ${CURRENT_VERSION:-unknown}"
+    elif [ "$CURRENT_VERSION" != "$CODEX_TARGET" ]; then
+        if timeout 180 npm install -g "@openai/codex@${CODEX_TARGET}" >/dev/null; then
+            echo "[entrypoint] codex ${CURRENT_VERSION:-none} -> $(codex_version || echo '?')"
+        else
+            echo "[entrypoint] WARN: codex install failed, keeping ${CURRENT_VERSION:-unknown}"
+        fi
+    fi
+fi
+
 # ----------------------------------------------------------------------- pi
 # Ralph's harness. PI_VERSION is an npm range or version, default `1`:
 # Ralph accepts only pi >=1.1.0 <2, so `latest` would let pi 2 break it. Read
