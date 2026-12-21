@@ -255,6 +255,15 @@ alternatives that were rejected, not current status).
   --sandbox-mode danger-full-access --approval-policy never`. Unattended,
   unapproved full access is deliberate — the workspace pod is the containment
   boundary, the same trust model the terminal already has.
+- **Version**: like Claude Code, codex is updated at every boot, in all three
+  modes, to `CODEX_VERSION` (dashboard setting, default `latest`; an npm
+  version, range or tag), before supervisord starts codexapp. The spec is
+  resolved first and nothing is installed when it already matches: the
+  platform binary is large. A registry that fails or hangs only warns and
+  keeps the image's `CODEX_CLI_VERSION`. codexapp stays pinned in the image
+  and drives whatever `codex` is installed as its app-server, so a codex
+  release it cannot speak to breaks the Codex UI: set `CODEX_VERSION` to an
+  exact version to hold workspaces started afterwards there.
 - **Credentials**: `CODEX_HOME=/workspace/_home/codex`, on the repo's PVC, so
   a Codex login survives pod replace the same way `~/.claude` does. A symlink
   at `~/.codex` keeps an interactively-launched `codex` finding the same
@@ -1474,6 +1483,10 @@ leaves the MCP server's pinned revision missing. The MCP config launches the
 and could lose the race against the connect timeout during bootstrap. That
 binary is linked into `/usr/local/bin`: Claude Code launched from code-server
 or supervisord has no nvm on its PATH and otherwise fails to start the server.
+
+Claude Code (`CLAUDE_CODE_VERSION`) and Codex (`CODEX_VERSION`, see *Codex*)
+are both updated at boot, default `latest`, so the image's versions are only
+where a pod starts.
 
 pi is `@earendil-works/pi-coding-agent` (bin `pi`), Ralph's harness —
 **not** `@mariozechner/pi-coding-agent`, its deprecated predecessor frozen at
