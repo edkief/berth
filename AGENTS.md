@@ -112,6 +112,7 @@ which is the reason this design replaced the previous single-pod one.
 | `k8s/dashboard.yaml` | SA, Role, RoleBinding, PVC, PriorityClass, ResourceQuotas, Deployment, Service, Ingress |
 | `dashboard/lib/kubeAccess.js` + `lib/ciba.js` | The kubectl-access broker: polls workspace agents for a request, runs authz-proxy's CIBA approval (via `@authz-proxy/sdk`), verifies it, mints a token that dies with the pod |
 | `workspace/kube-access.js` + `workspace/bin/berth-kube` | The in-pod half: the agent's `/kube/*` endpoints and the scriptlet that calls them |
+| `workspace/bin/berth-restart` | Restarts the pod it is run in, by shutting supervisord down (see *Restarting it* under *Editor (standalone)*) |
 | `k8s/kube-access.yaml` + `k8s/kube-access-intents.example.yaml` | The ServiceAccount per access level and what it may do, where `exec` is refused, the dashboard's TokenRequest right, and the authz-proxy intents |
 | `dashboard/.env.example` | Every dashboard setting; a test asserts it matches `lib/config.js` |
 | `workspace/.env.example` | The dashboard→pod env contract; a test asserts it matches `lib/podTemplate.js` |
@@ -564,6 +565,25 @@ restart. `herdr` in any terminal attaches.
     `terminalUrl`: a live editor pod with `HERDR_ENABLE` and a `tty` port
     (`editorTerminal()`, read from the pod like `codeAvailable()`). It shares
     the Editor dot and has no href unless the editor is running.
+
+### Restarting it (`berth-restart`)
+
+The editor's user may have no cluster access, so `berth-restart` restarts it
+from its own terminal. It says what is lost and asks; `--yes` skips the
+question, and without a terminal to ask on it refuses.
+
+- **It ends the container, not the pod.** `sudo -n supervisorctl shutdown`
+  stops every program cleanly and supervisord, the container's main process,
+  exits; `restartPolicy: Always` starts it again and the whole bootstrap
+  reruns. Keep `entrypoint.sh` exec'ing supervisord, or this stops working.
+- **Not evict, delete or `rollout restart`.** Each needs a cluster credential
+  in a pod that runs agents, or the dashboard as a go-between, and `patch` on
+  the Deployment is a way to escalate. They also detach the RWO volume. The
+  restarted container still gets a newer `:latest` (`imagePullPolicy: Always`)
+  and changed Secrets in its env; manifest changes roll the pod when applied.
+- **What it cannot do**: move the pod to another node, or help when no terminal
+  opens. Restarts in quick succession meet the kubelet's back-off.
+- It is not tied to editor mode: in a workspace it restarts that workspace.
 
 ### SSH (editor only, `SSH_ENABLE`)
 
