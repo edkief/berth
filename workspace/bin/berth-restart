@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# berth-restart: restart the Berth pod you are in, such as your editor.
+#
+#   berth-restart [--yes]
+#
+#   -y, --yes    do not ask for confirmation
+#   -h, --help   show this help
+#
+# Everything running in the pod is stopped cleanly, then Kubernetes starts the
+# container again: same volume, the current image, and a full bootstrap. It is
+# back in a minute or two, longer when there is a new image to pull. Restarting
+# again within a few minutes makes Kubernetes wait longer each time.
+#
+# Exit codes: 0 restarting, 1 not confirmed, or an error.
+set -euo pipefail
+
+# How it works: supervisord is the container's main process (entrypoint.sh execs
+# it), so shutting it down ends the container, and the pod's restartPolicy
+# starts it again. That needs no cluster credential.
+
+usage() { sed -n '2,/^set /{/^#/s/^# \{0,1\}//p}' "$0"; }
+die() { echo "berth-restart: $*" >&2; exit 1; }
+
+yes=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -y|--yes) yes=1 ;;
+        -h|--help) usage; exit 0 ;;
+        *) die "unknown option '$1' (see berth-restart --help)" ;;
+    esac
+    shift
+done
+
+if [[ $yes == 0 ]]; then
+    [[ -t 0 ]] || die "no terminal to ask for confirmation on; use --yes to restart without asking"
+    cat <<'TEXT'
+This restarts the whole pod.
+
+  Lost: every terminal and running agent, the scratch Postgres databases,
+        and files outside /workspace (/tmp, most of your home directory).
+  Kept: /workspace, with the logins and settings stored on it.
+
+TEXT
+    answer=""
+    read -r -p "Restart now? [y/N] " answer || true
+    case "$answer" in
+        y|Y|yes|Yes|YES) ;;
+        *) die "not confirmed; nothing was changed" ;;
+    esac
+fi
+
+out="$(sudo -n supervisorctl shutdown 2>&1)" || die "could not stop supervisord: $out"
+echo "Restarting. This terminal will disconnect; reconnect in a minute or two."

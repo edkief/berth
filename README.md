@@ -245,6 +245,8 @@ Outside a pod, set its `S3_*` values and add `--current-key-file old.key`.
   runs an sshd (port 2222, keys only) whose logins land in that herdr session,
   for a native phone client such as Termius or Blink; `scp`/`rsync`/sftp work
   too. Exposing the port is up to your cluster manifests.
+  To restart the editor, run `berth-restart` in any of its terminals (`--yes`
+  skips the question): no `kubectl` needed, and `/workspace` is kept.
   For an editor that belongs to somebody else, `GIT_SYNC_ENABLE=1` replaces your
   GitHub key, token and commit identity with theirs: they run `berth-git setup`
   once (GitHub login, name, email, optional SSH key) and `berth-git push` after
