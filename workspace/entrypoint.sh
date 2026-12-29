@@ -336,6 +336,26 @@ if [ -s "$PGDATA/PG_VERSION" ]; then
     echo "unix_socket_directories = '$PGDATA'" > "$PGDATA/postgresql.auto.conf"
 fi
 
+# --------------------------------------------------------------------- gpu
+# A pod given a GPU render node (a device plugin's /dev/dri/renderD*) gets it
+# as root:render 0660, with the host's render GID, which differs between hosts.
+# Joining that group would not help: sudo and supervisord reset the groups. So
+# open the node up instead. It is the container's own, on its /dev; one bind
+# mounted from the host is on another filesystem, and is left alone.
+DRI_DIR="${DRI_DIR:-/dev/dri}"
+for node in "$DRI_DIR"/renderD*; do
+    [ -e "$node" ] || continue
+    if [ -r "$node" ] && [ -w "$node" ]; then
+        echo "[entrypoint] GPU render node $node is usable"
+    elif [ "$(stat -c %d "$node")" != "$(stat -c %d "$(dirname "$DRI_DIR")")" ]; then
+        echo "[entrypoint] WARN: $node is mounted from the host; leaving its permissions, so no GPU"
+    elif sudo -n chmod 666 "$node"; then
+        echo "[entrypoint] GPU render node $node opened to this user"
+    else
+        echo "[entrypoint] WARN: could not open $node; browsers will render in software"
+    fi
+done
+
 # -------------------------------------------------------------- claude code
 # Its postinstall places the real binary, so npm 11 must be told to run it.
 CLAUDE_CODE_VERSION="${CLAUDE_CODE_VERSION:-latest}"
