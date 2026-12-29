@@ -1504,6 +1504,18 @@ and could lose the race against the connect timeout during bootstrap. That
 binary is linked into `/usr/local/bin`: Claude Code launched from code-server
 or supervisord has no nvm on its PATH and otherwise fails to start the server.
 
+**GPU rendering** is optional, and off unless the pod is given a render node
+(in the reference cluster, by requesting `devic.es/dri` from
+generic-device-plugin). `entrypoint.sh` then makes `/dev/dri/renderD*`
+writable, whatever the host's render GID. Chromium still renders in software
+unless it is launched with `--use-angle=vulkan --enable-features=Vulkan
+--ignore-gpu-blocklist`; the default headless shell accepts them too.
+`--use-angle=gl-egl` silently falls back to SwiftShader. Pass the flags only
+when the render node is writable: without one they select llvmpipe, which made
+an ordinary click-and-screenshot step 2.5x slower. On an Intel UHD 630, WebGL
+ran 19x to 69x faster than SwiftShader and ordinary pages no faster. Pixels
+differ between renderers, so keep exact screenshot comparisons on software.
+
 Claude Code (`CLAUDE_CODE_VERSION`) and Codex (`CODEX_VERSION`, see *Codex*)
 are both updated at boot, default `latest`, so the image's versions are only
 where a pod starts.
